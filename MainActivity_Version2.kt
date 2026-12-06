@@ -11,6 +11,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import java.io.File
+import java.util.IdentityHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -19,9 +20,9 @@ class MainActivity : ComponentActivity() {
     private val ioExecutor: ExecutorService =
         Executors.newSingleThreadExecutor()
 
-    // PID is the stable lookup key within a refresh. It also avoids relying on
-    // object identity because Compose/UI refreshes can create new ProcessEntry instances.
-    private val processStartTimes = mutableMapOf<Int, Long>()
+    // Bind identity to the exact ProcessEntry instance shown in the UI. A stale
+    // row from a previous refresh has no mapping and is rejected (fail closed).
+    private val processStartTimes = IdentityHashMap<ProcessEntry, Long>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -130,10 +131,13 @@ class MainActivity : ComponentActivity() {
         }.sortedByDescending { it.first.memoryKb }
 
         synchronized(processStartTimes) {
+            // Clear prior identities so stale entries cannot fall back to a
+            // newly reused PID's start time. If an old row is tapped during a
+            // refresh, absence from this map prevents termination.
             processStartTimes.clear()
             entriesWithIdentity.forEach { (entry, startTimeTicks) ->
                 if (startTimeTicks != null) {
-                    processStartTimes[entry.pid] = startTimeTicks
+                    processStartTimes[entry] = startTimeTicks
                 }
             }
         }
@@ -199,13 +203,13 @@ class MainActivity : ComponentActivity() {
             ioExecutor.execute {
                 val result = try {
                     val expectedStartTime = synchronized(processStartTimes) {
-                        processStartTimes[entry.pid]
+                        processStartTimes[entry]
                     }
 
                     if (expectedStartTime == null) {
                         Result.failure(
                             IllegalStateException(
-                                "无法确认进程身份，请刷新列表后重试"
+                                "无法确认该进程记录的身份，可能列表已刷新；请使用最新列表重试"
                             )
                         )
                     } else {
