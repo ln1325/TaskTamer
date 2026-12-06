@@ -41,29 +41,13 @@ import androidx.compose.ui.unit.dp
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TaskManagerScreen(
-    onRefresh: (
-        (Result<TaskManagerUiState>) -> Unit
-    ) -> Unit,
-    onKill: (
-        ProcessEntry,
-        (Result<String>) -> Unit
-    ) -> Unit
+    onRefresh: ((Result<TaskManagerUiState>) -> Unit) -> Unit,
+    onKill: (ProcessEntry, (Result<String>) -> Unit) -> Unit
 ) {
-    var uiState by remember {
-        mutableStateOf<TaskManagerUiState?>(null)
-    }
-
-    var loading by remember {
-        mutableStateOf(false)
-    }
-
-    var status by remember {
-        mutableStateOf("就绪")
-    }
-
-    var expandedPids by remember {
-        mutableStateOf<Set<Int>>(emptySet())
-    }
+    var uiState by remember { mutableStateOf<TaskManagerUiState?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("就绪") }
+    var expandedPids by remember { mutableStateOf<Set<Int>>(emptySet()) }
 
     fun handleRefreshResult(
         result: Result<TaskManagerUiState>,
@@ -82,15 +66,10 @@ fun TaskManagerScreen(
         )
     }
 
-    fun refresh(
-        successStatus: String
-    ) {
+    fun refresh(successStatus: String) {
         try {
             onRefresh { result ->
-                handleRefreshResult(
-                    result = result,
-                    successStatus = successStatus
-                )
+                handleRefreshResult(result, successStatus)
             }
         } catch (error: Exception) {
             loading = false
@@ -101,17 +80,11 @@ fun TaskManagerScreen(
     LaunchedEffect(Unit) {
         loading = true
         status = "正在加载"
-        refresh(successStatus = "已加载")
+        refresh("已加载")
     }
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text("任务管理器")
-                }
-            )
-        }
+        topBar = { TopAppBar(title = { Text("任务管理器") }) }
     ) { padding ->
         Column(
             modifier = Modifier
@@ -121,165 +94,86 @@ fun TaskManagerScreen(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement =
-                    Arrangement.SpaceBetween,
-                verticalAlignment =
-                    Alignment.CenterVertically
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "系统概览",
                     fontWeight = FontWeight.Bold,
-                    style =
-                        MaterialTheme.typography.titleMedium
+                    style = MaterialTheme.typography.titleMedium
                 )
-
                 Button(
                     onClick = {
                         if (!loading) {
                             loading = true
                             status = "正在刷新"
-                            refresh(successStatus = "已刷新")
+                            refresh("已刷新")
                         }
                     },
                     enabled = !loading
-                ) {
-                    Text("刷新")
-                }
+                ) { Text("刷新") }
             }
 
-            Spacer(
-                modifier = Modifier.height(12.dp)
-            )
-
-            if (!RootManager.hasSuBinary()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(
-                            RoundedCornerShape(10.dp)
-                        )
-                        .background(
-                            Color(0xFFFDE68A)
-                        )
-                        .padding(12.dp)
-                ) {
-                    Text(
-                        text =
-                            "未检测到 su 可执行文件。此版本仅支持系统概览与进程查看，不能确认是否可以强制结束任意进程。"
-                    )
-                }
-
-                Spacer(
-                    modifier = Modifier.height(12.dp)
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(
-                            RoundedCornerShape(10.dp)
-                        )
-                        .background(
-                            Color(0xFFDBEAFE)
-                        )
-                        .padding(12.dp)
-                ) {
-                    Text(
-                        text =
-                            "检测到 su 可执行文件。结束进程时仍需确认 su 授权是否已经通过。"
-                    )
-                }
-
-                Spacer(
-                    modifier = Modifier.height(12.dp)
-                )
-            }
+            Spacer(Modifier.height(12.dp))
+            RootAccessNotice()
+            Spacer(Modifier.height(12.dp))
 
             val state = uiState
-
             if (state != null) {
                 StatsHeader(state.stats)
-
-                Spacer(
-                    modifier = Modifier.height(16.dp)
-                )
+                Spacer(Modifier.height(16.dp))
             }
 
             if (loading) {
                 CircularProgressIndicator()
             } else {
-                Text(
-                    text = status,
-                    style =
-                        MaterialTheme.typography.bodySmall
-                )
+                Text(status, style = MaterialTheme.typography.bodySmall)
             }
-
-            Spacer(
-                modifier = Modifier.height(12.dp)
-            )
+            Spacer(Modifier.height(12.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement =
-                    Arrangement.SpaceBetween,
-                verticalAlignment =
-                    Alignment.CenterVertically
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "进程",
                     fontWeight = FontWeight.Bold,
-                    style =
-                        MaterialTheme.typography.titleMedium
+                    style = MaterialTheme.typography.titleMedium
                 )
-
                 Text(
-                    text =
-                        "总数: ${state?.processes?.size ?: 0}",
-                    style =
-                        MaterialTheme.typography.bodySmall
+                    text = "总数: ${state?.processes?.size ?: 0}",
+                    style = MaterialTheme.typography.bodySmall
                 )
             }
-
-            Spacer(
-                modifier = Modifier.height(8.dp)
+            Text(
+                text = "进程来源：仅展示当前系统策略允许应用读取的进程，不保证覆盖设备上的全部进程；root/system 权限及 SELinux 策略会影响可见范围。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Spacer(Modifier.height(8.dp))
 
-            Card(
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            Card(modifier = Modifier.fillMaxWidth()) {
                 Column {
                     ProcessHeader()
                     Divider()
-
                     val visibleProcesses = flattenProcessTree(
-                        processes = state?.processes ?: emptyList(),
+                        processes = state?.processes.orEmpty(),
                         expandedPids = expandedPids
                     )
 
                     if (visibleProcesses.isEmpty()) {
                         Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            contentAlignment =
-                                Alignment.Center
-                        ) {
-                            Text("暂无可见进程")
-                        }
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            contentAlignment = Alignment.Center
+                        ) { Text("暂无可见进程") }
                     } else {
                         LazyColumn(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .padding(
-                                    vertical = 8.dp
-                                )
+                            modifier = Modifier.fillMaxHeight().padding(vertical = 8.dp)
                         ) {
                             items(
                                 items = visibleProcesses,
-                                key = { process ->
-                                    process.entry.pid
-                                }
+                                key = { it.entry.pid }
                             ) { process ->
                                 ProcessRow(
                                     entry = process.entry,
@@ -288,18 +182,16 @@ fun TaskManagerScreen(
                                     isExpanded = process.isExpanded,
                                     isBusy = loading,
                                     onToggle = {
-                                        expandedPids =
-                                            if (process.entry.pid in expandedPids) {
-                                                expandedPids - process.entry.pid
-                                            } else {
-                                                expandedPids + process.entry.pid
-                                            }
+                                        expandedPids = if (process.entry.pid in expandedPids) {
+                                            expandedPids - process.entry.pid
+                                        } else {
+                                            expandedPids + process.entry.pid
+                                        }
                                     },
                                     onKill = {
                                         if (!loading) {
                                             loading = true
                                             status = "正在结束进程"
-
                                             try {
                                                 onKill(process.entry) { result ->
                                                     result.fold(
@@ -307,7 +199,7 @@ fun TaskManagerScreen(
                                                             status = message
                                                             loading = true
                                                             status = "正在刷新进程列表"
-                                                            refresh(successStatus = "已刷新进程列表")
+                                                            refresh("已刷新进程列表")
                                                         },
                                                         onFailure = { error ->
                                                             loading = false
@@ -331,6 +223,26 @@ fun TaskManagerScreen(
     }
 }
 
+@Composable
+private fun RootAccessNotice() {
+    val hasSu = RootManager.hasSuBinary()
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (hasSu) Color(0xFFDBEAFE) else Color(0xFFFDE68A))
+            .padding(12.dp)
+    ) {
+        Text(
+            if (hasSu) {
+                "检测到 su 可执行文件。结束进程时仍需确认 su 授权是否已经通过。"
+            } else {
+                "未检测到 su 可执行文件。此版本仅支持系统概览与进程查看，不能确认是否可以强制结束任意进程。"
+            }
+        )
+    }
+}
+
 private data class VisibleProcess(
     val entry: ProcessEntry,
     val depth: Int,
@@ -347,166 +259,82 @@ private fun flattenProcessTree(
     val entriesByPid = processes.associateBy { it.pid }
     val childrenByPid = processes
         .asSequence()
-        .filter { entry ->
-            entry.parentPid != entry.pid &&
-                entriesByPid.containsKey(entry.parentPid)
-        }
+        .filter { it.parentPid != it.pid && entriesByPid.containsKey(it.parentPid) }
         .groupBy { it.parentPid }
-
-    val roots = processes.filter { entry ->
-        entry.parentPid <= 0 ||
-            entry.parentPid == entry.pid ||
-            !entriesByPid.containsKey(entry.parentPid)
+    val roots = processes.filter {
+        it.parentPid <= 0 || it.parentPid == it.pid || !entriesByPid.containsKey(it.parentPid)
     }
 
     val structurallyVisited = mutableSetOf<Int>()
     val structuralStack = ArrayDeque<ProcessEntry>()
     roots.asReversed().forEach(structuralStack::addLast)
-
     while (structuralStack.isNotEmpty()) {
         val entry = structuralStack.removeLast()
         if (!structurallyVisited.add(entry.pid)) continue
-
-        childrenByPid[entry.pid]
-            .orEmpty()
-            .asReversed()
-            .forEach(structuralStack::addLast)
+        childrenByPid[entry.pid].orEmpty().asReversed().forEach(structuralStack::addLast)
     }
 
     val fallbackRoots = mutableListOf<ProcessEntry>()
     val inspectedPids = mutableSetOf<Int>()
-
     processes.forEach { start ->
-        if (start.pid in structurallyVisited || start.pid in inspectedPids) {
-            return@forEach
-        }
-
+        if (start.pid in structurallyVisited || start.pid in inspectedPids) return@forEach
         val path = mutableListOf<ProcessEntry>()
         val pathIndexByPid = mutableMapOf<Int, Int>()
         var current: ProcessEntry? = start
-
-        while (current != null &&
-            current.pid !in structurallyVisited &&
-            current.pid !in inspectedPids
-        ) {
-            val cycleStartIndex = pathIndexByPid[current.pid]
-            if (cycleStartIndex != null) {
-                val cycleRoot = path
-                    .subList(cycleStartIndex, path.size)
-                    .minByOrNull { it.pid }
-                if (cycleRoot != null) {
-                    fallbackRoots += cycleRoot
-                }
+        while (current != null && current.pid !in structurallyVisited && current.pid !in inspectedPids) {
+            val cycleStart = pathIndexByPid[current.pid]
+            if (cycleStart != null) {
+                path.subList(cycleStart, path.size).minByOrNull { it.pid }?.let(fallbackRoots::add)
                 break
             }
-
             pathIndexByPid[current.pid] = path.size
             path += current
             current = entriesByPid[current.parentPid]
         }
-
         inspectedPids += path.map { it.pid }
     }
 
     val flattened = mutableListOf<VisibleProcess>()
     val displayedPids = mutableSetOf<Int>()
-
-    fun appendVisibleTree(root: ProcessEntry) {
+    (roots + fallbackRoots).forEach { root ->
         val stack = ArrayDeque<Pair<ProcessEntry, Int>>()
         stack.addLast(root to 0)
-
         while (stack.isNotEmpty()) {
             val (entry, depth) = stack.removeLast()
             if (!displayedPids.add(entry.pid)) continue
-
             val children = childrenByPid[entry.pid].orEmpty()
-            val isExpanded = entry.pid in expandedPids
-
-            flattened += VisibleProcess(
-                entry = entry,
-                depth = depth,
-                hasChildren = children.isNotEmpty(),
-                isExpanded = isExpanded
-            )
-
-            if (isExpanded) {
-                children.asReversed().forEach { child ->
-                    stack.addLast(child to depth + 1)
-                }
-            }
+            val expanded = entry.pid in expandedPids
+            flattened += VisibleProcess(entry, depth, children.isNotEmpty(), expanded)
+            if (expanded) children.asReversed().forEach { stack.addLast(it to depth + 1) }
         }
     }
-
-    (roots + fallbackRoots).forEach(::appendVisibleTree)
-
     return flattened
 }
 
 @Composable
 private fun StatsHeader(stats: SystemStats) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement =
-            Arrangement.spacedBy(8.dp)
-    ) {
-        MetricCard(
-            title = "CPU",
-            value = "${stats.cpuPercent}%",
-            modifier = Modifier.weight(1f)
-        )
-
-        MetricCard(
-            title = "内存",
-            value = "${stats.usedRamMb}MB / ${stats.totalRamMb}MB",
-            modifier = Modifier.weight(1f)
-        )
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        MetricCard("CPU", "${stats.cpuPercent}%", Modifier.weight(1f))
+        MetricCard("内存", "${stats.usedRamMb}MB / ${stats.totalRamMb}MB", Modifier.weight(1f))
     }
-
-    Spacer(modifier = Modifier.height(8.dp))
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement =
-            Arrangement.spacedBy(8.dp)
-    ) {
+    Spacer(Modifier.height(8.dp))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        MetricCard("磁盘", "${stats.diskUsedMb}MB / ${stats.diskTotalMb}MB", Modifier.weight(1f))
         MetricCard(
-            title = "磁盘",
-            value = "${stats.diskUsedMb}MB / ${stats.diskTotalMb}MB",
-            modifier = Modifier.weight(1f)
-        )
-
-        MetricCard(
-            title = "网络",
-            value = "↓ ${"%.2f".format(stats.networkRxMb)}MB / ↑ ${"%.2f".format(stats.networkTxMb)}MB",
-            modifier = Modifier.weight(1f)
+            "网络",
+            "↓ ${"%.2f".format(stats.networkRxMb)}MB / ↑ ${"%.2f".format(stats.networkTxMb)}MB",
+            Modifier.weight(1f)
         )
     }
 }
 
 @Composable
-private fun MetricCard(
-    title: String,
-    value: String,
-    modifier: Modifier = Modifier
-) {
-    Card(modifier = modifier) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp)
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelMedium
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Text(
-                text = value,
-                fontWeight = FontWeight.Bold,
-                style = MaterialTheme.typography.titleMedium
-            )
+private fun MetricCard(title: String, value: String, modifier: Modifier = Modifier) {
+    Card(modifier) {
+        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+            Text(title, style = MaterialTheme.typography.labelMedium)
+            Spacer(Modifier.height(8.dp))
+            Text(value, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
         }
     }
 }
@@ -514,17 +342,15 @@ private fun MetricCard(
 @Composable
 private fun ProcessHeader() {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text("名称", modifier = Modifier.weight(1.5f), fontWeight = FontWeight.Bold)
-        Text("PID", modifier = Modifier.weight(0.7f), fontWeight = FontWeight.Bold)
-        Text("CPU", modifier = Modifier.weight(0.7f), fontWeight = FontWeight.Bold)
-        Text("内存", modifier = Modifier.weight(1f), fontWeight = FontWeight.Bold)
-        Text("操作", modifier = Modifier.weight(0.8f), fontWeight = FontWeight.Bold)
+        Text("名称", Modifier.weight(1.5f), fontWeight = FontWeight.Bold)
+        Text("PID", Modifier.weight(0.7f), fontWeight = FontWeight.Bold)
+        Text("CPU", Modifier.weight(0.7f), fontWeight = FontWeight.Bold)
+        Text("内存", Modifier.weight(1f), fontWeight = FontWeight.Bold)
+        Text("操作", Modifier.weight(0.8f), fontWeight = FontWeight.Bold)
     }
 }
 
@@ -539,59 +365,39 @@ private fun ProcessRow(
     onKill: () -> Unit
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(
-            modifier = Modifier
-                .weight(1.5f)
-                .padding(start = (depth * 16).dp)
-        ) {
+        Column(Modifier.weight(1.5f).padding(start = (depth * 16).dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (hasChildren) {
                     Text(
-                        text = if (isExpanded) "▼" else "▶",
-                        modifier = Modifier
-                            .width(22.dp)
-                            .clickable(onClick = onToggle),
+                        if (isExpanded) "▼" else "▶",
+                        Modifier.width(22.dp).clickable(onClick = onToggle),
                         color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.labelSmall
                     )
                 } else {
-                    Spacer(modifier = Modifier.width(22.dp))
+                    Spacer(Modifier.width(22.dp))
                 }
-
-                Text(text = entry.appName, fontWeight = FontWeight.Bold)
+                Text(entry.appName, fontWeight = FontWeight.Bold)
             }
-
             Text(
-                text = entry.processName,
-                modifier = Modifier.padding(start = 22.dp),
+                entry.processName,
+                Modifier.padding(start = 22.dp),
                 style = MaterialTheme.typography.bodySmall
             )
         }
-
-        Text(text = entry.pid.toString(), modifier = Modifier.weight(0.7f))
-        Text(text = "${entry.cpuPercent}%", modifier = Modifier.weight(0.7f))
-        Text(text = formatMemory(entry.memoryKb), modifier = Modifier.weight(1f))
-
-        Button(
-            onClick = onKill,
-            enabled = !isBusy && RootManager.hasSuBinary()
-        ) {
+        Text(entry.pid.toString(), Modifier.weight(0.7f))
+        Text("${entry.cpuPercent}%", Modifier.weight(0.7f))
+        Text(formatMemory(entry.memoryKb), Modifier.weight(1f))
+        Button(onClick = onKill, enabled = !isBusy && RootManager.hasSuBinary()) {
             Text("结束")
         }
     }
-
     Divider()
 }
 
 private fun formatMemory(memoryKb: Long): String =
-    if (memoryKb >= 1024L) {
-        "${"%.1f".format(memoryKb / 1024.0)}MB"
-    } else {
-        "${memoryKb}KB"
-    }
+    if (memoryKb >= 1024L) "${"%.1f".format(memoryKb / 1024.0)}MB" else "${memoryKb}KB"

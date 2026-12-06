@@ -1,6 +1,7 @@
 package com.example.taskmanager
 
 import android.app.ActivityManager
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -9,6 +10,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -72,76 +74,108 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Enumerates PIDs visible through procfs. Android restricts procfs and
+     * package visibility for ordinary apps, so this is not guaranteed to be a
+     * device-wide process list. ActivityManager is used only if procfs yielded
+     * no PIDs at all; its results are also subject to Android's visibility
+     * restrictions.
+     */
     private fun listRunningProcesses(): List<ProcessEntry> {
-        val activityManager =
+        val pids = readVisibleProcPids().ifEmpty {
             getSystemService(ActivityManager::class.java)
-                ?: return emptyList()
-
-        val packageManager = packageManager
-        val runningProcesses =
-            activityManager.runningAppProcesses
-                ?: return emptyList()
+                ?.runningAppProcesses
+                ?.mapNotNull { process -> process.pid.takeIf { it > 0 } }
+                .orEmpty()
+        }
 
         val systemCpuTicks =
-            ProcReader.readSystemCpuTicks()?.total
-                ?: 0L
+            ProcReader.readSystemCpuTicks()?.total ?: 0L
 
-        val entries = runningProcesses
-            .asSequence()
-            .filter { it.pid > 0 }
-            .mapNotNull { process ->
-                val packageName =
-                    process.pkgList?.firstOrNull()
-                        ?: process.processName
-
-                val appInfo = try {
-                    packageManager.getApplicationInfo(
-                        packageName,
-                        PackageManager.GET_META_DATA
-                    )
+        val entries = pids.distinct().map { pid ->
+            val processName = readProcessName(pid)
+            val stat = ProcReader.readStat(pid)
+            val packageCandidate = packageCandidate(processName)
+            val applicationInfo = packageCandidate?.let(::findApplicationInfo)
+            val appName = applicationInfo?.let { info ->
+                try {
+                    packageManager.getApplicationLabel(info).toString()
                 } catch (_: Exception) {
-                    null
-                } ?: return@mapNotNull null
-
-                val appName = try {
-                    packageManager
-                        .getApplicationLabel(appInfo)
-                        .toString()
-                } catch (_: Exception) {
-                    process.processName
+                    processName
                 }
+            } ?: processName
 
-                val stat = ProcReader.readStat(process.pid)
-
-                val cpuPercent = if (stat != null) {
-                    ProcessCpuSampler.sample(
-                        pid = process.pid,
-                        processTicks = stat.cpuTicks,
-                        systemTotalTicks = systemCpuTicks
-                    )
-                } else {
-                    0
-                }
-
-                ProcessEntry(
-                    pid = process.pid,
-                    processName = process.processName,
-                    packageName = packageName,
-                    appName = appName,
-                    memoryKb = ProcReader.readRssKb(process.pid),
-                    cpuPercent = cpuPercent,
-                    status = "运行中",
-                    parentPid = stat?.parentPid ?: 0
+            val cpuPercent = stat?.let {
+                ProcessCpuSampler.sample(
+                    pid = pid,
+                    processTicks = it.cpuTicks,
+                    systemTotalTicks = systemCpuTicks
                 )
-            }
-            .sortedByDescending { it.memoryKb }
-            .toList()
+            } ?: 0
 
-        ProcessCpuSampler.retainPids(
-            entries.mapTo(mutableSetOf()) { it.pid }
-        )
+            ProcessEntry(
+                pid = pid,
+                processName = processName,
+                packageName = applicationInfo?.packageName.orEmpty(),
+                appName = appName,
+                memoryKb = ProcReader.readRssKb(pid),
+                cpuPercent = cpuPercent,
+                status = "运行中",
+                parentPid = stat?.parentPid ?: 0
+            )
+        }.sortedByDescending { it.memoryKb }
 
+        ProcessCpuSampler.retainPids(entries.mapTo(mutableSetOf()) { it.pid })
         return entries
+    }
+
+    private fun readVisibleProcPids(): List<Int> = try {
+        File("/proc").listFiles()
+            .orEmpty()
+            .mapNotNull { it.name.toIntOrNull() }
+            .filter { it > 0 }
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    private fun readProcessName(pid: Int): String {
+        val cmdlineName = try {
+            File("/proc/$pid/cmdline")
+                .readText()
+                .substringBefore('\u0000')
+                .trim()
+        } catch (_: Exception) {
+            ""
+        }
+
+        if (cmdlineName.isNotBlank()) return cmdlineName
+
+        val commName = try {
+            File("/proc/$pid/comm").readText().trim()
+        } catch (_: Exception) {
+            ""
+        }
+
+        return commName.ifBlank { "pid-$pid" }
+    }
+
+    private fun packageCandidate(processName: String): String? {
+        val candidate = processName.substringBefore(':')
+        val packagePattern =
+            Regex("^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+$")
+        return candidate.takeIf(packagePattern::matches)
+    }
+
+    private fun findApplicationInfo(packageName: String): ApplicationInfo? = try {
+        packageManager.getApplicationInfo(
+            packageName,
+            PackageManager.GET_META_DATA
+        )
+    } catch (_: PackageManager.NameNotFoundException) {
+        // Package visibility can hide installed packages on Android 11+.
+        null
+    } catch (_: Exception) {
+        null
     }
 
     private fun killProcess(
@@ -164,9 +198,7 @@ class MainActivity : ComponentActivity() {
                                 "已结束 PID=${entry.pid} ${entry.processName}"
                             )
                         } else {
-                            Result.failure(
-                                IllegalStateException(killResult.error)
-                            )
+                            Result.failure(IllegalStateException(killResult.error))
                         }
                     }
                 } catch (error: Exception) {
