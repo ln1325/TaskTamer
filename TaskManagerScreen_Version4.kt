@@ -355,15 +355,42 @@ private fun flattenProcessTree(
 
     roots.forEach(::markSubtree)
 
-    // Any remaining component has no natural root, which in a single-parent
-    // process graph means it is disconnected by a parent cycle. Promote one
-    // representative only, and structurally account for its entire component.
+    // Find cycles by following each process's parent chain. Choose a PID from
+    // the cycle itself (rather than the first unvisited descendant in input
+    // order) as the sole fallback root for that component.
     val fallbackRoots = mutableListOf<ProcessEntry>()
-    processes.forEach { entry ->
-        if (entry.pid !in structurallyVisited) {
-            fallbackRoots += entry
-            markSubtree(entry)
+    val inspectedPids = mutableSetOf<Int>()
+
+    processes.forEach { start ->
+        if (start.pid in structurallyVisited || start.pid in inspectedPids) {
+            return@forEach
         }
+
+        val path = mutableListOf<ProcessEntry>()
+        val pathIndexByPid = mutableMapOf<Int, Int>()
+        var current: ProcessEntry? = start
+
+        while (current != null &&
+            current.pid !in structurallyVisited &&
+            current.pid !in inspectedPids
+        ) {
+            val cycleStartIndex = pathIndexByPid[current.pid]
+            if (cycleStartIndex != null) {
+                val cycleRoot = path
+                    .subList(cycleStartIndex, path.size)
+                    .minByOrNull { it.pid }
+                if (cycleRoot != null) {
+                    fallbackRoots += cycleRoot
+                }
+                break
+            }
+
+            pathIndexByPid[current.pid] = path.size
+            path += current
+            current = entriesByPid[current.parentPid]
+        }
+
+        inspectedPids += path.map { it.pid }
     }
 
     val flattened = mutableListOf<VisibleProcess>()
