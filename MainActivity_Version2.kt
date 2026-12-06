@@ -11,7 +11,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import java.io.File
-import java.util.IdentityHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -19,7 +18,10 @@ class MainActivity : ComponentActivity() {
 
     private val ioExecutor: ExecutorService =
         Executors.newSingleThreadExecutor()
-    private val processStartTimes = IdentityHashMap<ProcessEntry, Long>()
+
+    // PID is the stable lookup key within a refresh. It also avoids relying on
+    // object identity because Compose/UI refreshes can create new ProcessEntry instances.
+    private val processStartTimes = mutableMapOf<Int, Long>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -131,7 +133,7 @@ class MainActivity : ComponentActivity() {
             processStartTimes.clear()
             entriesWithIdentity.forEach { (entry, startTimeTicks) ->
                 if (startTimeTicks != null) {
-                    processStartTimes[entry] = startTimeTicks
+                    processStartTimes[entry.pid] = startTimeTicks
                 }
             }
         }
@@ -197,7 +199,7 @@ class MainActivity : ComponentActivity() {
             ioExecutor.execute {
                 val result = try {
                     val expectedStartTime = synchronized(processStartTimes) {
-                        processStartTimes[entry]
+                        processStartTimes[entry.pid]
                     }
 
                     if (expectedStartTime == null) {
