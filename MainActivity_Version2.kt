@@ -46,7 +46,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshTaskData(
-        onResult: (TaskManagerUiState) -> Unit
+        onResult: (Result<TaskManagerUiState>) -> Unit
     ) {
         ioExecutor.execute {
             try {
@@ -59,24 +59,11 @@ class MainActivity : ComponentActivity() {
                 )
 
                 runOnUiThread {
-                    onResult(state)
+                    onResult(Result.success(state))
                 }
             } catch (error: Exception) {
                 runOnUiThread {
-                    onResult(
-                        TaskManagerUiState(
-                            stats = SystemStats(
-                                totalRamMb = 0,
-                                usedRamMb = 0,
-                                cpuPercent = 0,
-                                diskTotalMb = 0,
-                                diskUsedMb = 0,
-                                networkRxMb = 0.0,
-                                networkTxMb = 0.0
-                            ),
-                            processes = emptyList()
-                        )
-                    )
+                    onResult(Result.failure(error))
                 }
             }
         }
