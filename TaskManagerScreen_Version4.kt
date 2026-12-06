@@ -68,9 +68,7 @@ fun TaskManagerScreen(
 
     fun refresh(successStatus: String) {
         try {
-            onRefresh { result ->
-                handleRefreshResult(result, successStatus)
-            }
+            onRefresh { result -> handleRefreshResult(result, successStatus) }
         } catch (error: Exception) {
             loading = false
             status = "刷新失败：${error.message ?: "未知错误"}"
@@ -153,8 +151,12 @@ fun TaskManagerScreen(
             )
             Spacer(Modifier.height(8.dp))
 
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
                     ProcessHeader()
                     Divider()
                     val visibleProcesses = flattenProcessTree(
@@ -164,12 +166,18 @@ fun TaskManagerScreen(
 
                     if (visibleProcesses.isEmpty()) {
                         Box(
-                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .padding(16.dp),
                             contentAlignment = Alignment.Center
                         ) { Text("暂无可见进程") }
                     } else {
                         LazyColumn(
-                            modifier = Modifier.fillMaxHeight().padding(vertical = 8.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .padding(vertical = 8.dp)
                         ) {
                             items(
                                 items = visibleProcesses,

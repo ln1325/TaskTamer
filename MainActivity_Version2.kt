@@ -11,6 +11,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import java.io.File
+import java.util.IdentityHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -18,6 +19,7 @@ class MainActivity : ComponentActivity() {
 
     private val ioExecutor: ExecutorService =
         Executors.newSingleThreadExecutor()
+    private val processStartTimes = IdentityHashMap<ProcessEntry, Long>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -75,24 +77,23 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Enumerates PIDs visible through procfs. Android restricts procfs and
-     * package visibility for ordinary apps, so this is not guaranteed to be a
-     * device-wide process list. ActivityManager is used only if procfs yielded
-     * no PIDs at all; its results are also subject to Android's visibility
-     * restrictions.
+     * Combines procfs-visible PIDs with ActivityManager's app-process list.
+     * Android may restrict both sources for ordinary apps; this remains a
+     * best-effort list rather than a guarantee of all device processes.
      */
     private fun listRunningProcesses(): List<ProcessEntry> {
-        val pids = readVisibleProcPids().ifEmpty {
+        val activityManagerPids =
             getSystemService(ActivityManager::class.java)
                 ?.runningAppProcesses
-                ?.mapNotNull { process -> process.pid.takeIf { it > 0 } }
+                ?.mapNotNull { it.pid.takeIf { pid -> pid > 0 } }
                 .orEmpty()
-        }
+        val pids = (readVisibleProcPids() + activityManagerPids)
+            .distinct()
 
         val systemCpuTicks =
             ProcReader.readSystemCpuTicks()?.total ?: 0L
 
-        val entries = pids.distinct().map { pid ->
+        val entriesWithIdentity = pids.mapNotNull { pid ->
             val processName = readProcessName(pid)
             val stat = ProcReader.readStat(pid)
             val packageCandidate = packageCandidate(processName)
@@ -113,7 +114,7 @@ class MainActivity : ComponentActivity() {
                 )
             } ?: 0
 
-            ProcessEntry(
+            val entry = ProcessEntry(
                 pid = pid,
                 processName = processName,
                 packageName = applicationInfo?.packageName.orEmpty(),
@@ -123,8 +124,19 @@ class MainActivity : ComponentActivity() {
                 status = "运行中",
                 parentPid = stat?.parentPid ?: 0
             )
-        }.sortedByDescending { it.memoryKb }
+            entry to stat?.startTimeTicks?.takeIf { it > 0L }
+        }.sortedByDescending { it.first.memoryKb }
 
+        synchronized(processStartTimes) {
+            processStartTimes.clear()
+            entriesWithIdentity.forEach { (entry, startTimeTicks) ->
+                if (startTimeTicks != null) {
+                    processStartTimes[entry] = startTimeTicks
+                }
+            }
+        }
+
+        val entries = entriesWithIdentity.map { it.first }
         ProcessCpuSampler.retainPids(entries.mapTo(mutableSetOf()) { it.pid })
         return entries
     }
@@ -172,7 +184,6 @@ class MainActivity : ComponentActivity() {
             PackageManager.GET_META_DATA
         )
     } catch (_: PackageManager.NameNotFoundException) {
-        // Package visibility can hide installed packages on Android 11+.
         null
     } catch (_: Exception) {
         null
@@ -185,20 +196,46 @@ class MainActivity : ComponentActivity() {
         try {
             ioExecutor.execute {
                 val result = try {
-                    if (!RootManager.hasSuBinary()) {
+                    val expectedStartTime = synchronized(processStartTimes) {
+                        processStartTimes[entry]
+                    }
+
+                    if (expectedStartTime == null) {
                         Result.failure(
                             IllegalStateException(
-                                "未检测到 su 可执行文件；当前不能确认 root 权限"
+                                "无法确认进程身份，请刷新列表后重试"
                             )
                         )
                     } else {
-                        val killResult = RootManager.killProcess(entry.pid)
-                        if (killResult.ok) {
-                            Result.success(
-                                "已结束 PID=${entry.pid} ${entry.processName}"
+                        val currentStartTime =
+                            ProcReader.readStat(entry.pid)?.startTimeTicks
+
+                        if (currentStartTime != expectedStartTime) {
+                            Result.failure(
+                                IllegalStateException(
+                                    "进程已退出或 PID 已被复用，请刷新列表后重试"
+                                )
+                            )
+                        } else if (!RootManager.hasSuBinary()) {
+                            Result.failure(
+                                IllegalStateException(
+                                    "未检测到 su 可执行文件；当前不能确认 root 权限"
+                                )
                             )
                         } else {
-                            Result.failure(IllegalStateException(killResult.error))
+                            val killResult = RootManager.killProcessIfUnchanged(
+                                pid = entry.pid,
+                                expectedStartTimeTicks = expectedStartTime
+                            )
+                            if (killResult.ok) {
+                                Result.success(
+                                    "已结束 PID=${entry.pid} ${entry.processName}"
+                                )
+                            } else {
+                                Result.failure(
+                                    IllegalStateException(killResult.error)
+                                )
+                            }
                         }
                     }
                 } catch (error: Exception) {
