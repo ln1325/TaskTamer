@@ -48,24 +48,27 @@ class MainActivity : ComponentActivity() {
     private fun refreshTaskData(
         onResult: (Result<TaskManagerUiState>) -> Unit
     ) {
-        ioExecutor.execute {
-            try {
-                val stats = SystemStatsProvider.collect(this)
-                val processes = listRunningProcesses()
-
-                val state = TaskManagerUiState(
-                    stats = stats,
-                    processes = processes
-                )
-
-                runOnUiThread {
-                    onResult(Result.success(state))
+        try {
+            ioExecutor.execute {
+                val result = try {
+                    val stats = SystemStatsProvider.collect(this)
+                    val processes = listRunningProcesses()
+                    Result.success(
+                        TaskManagerUiState(
+                            stats = stats,
+                            processes = processes
+                        )
+                    )
+                } catch (error: Exception) {
+                    Result.failure(error)
                 }
-            } catch (error: Exception) {
+
                 runOnUiThread {
-                    onResult(Result.failure(error))
+                    onResult(result)
                 }
             }
+        } catch (error: Exception) {
+            onResult(Result.failure(error))
         }
     }
 
@@ -135,8 +138,7 @@ class MainActivity : ComponentActivity() {
             .toList()
 
         ProcessCpuSampler.retainPids(
-            entries
-                .mapTo(mutableSetOf()) { it.pid }
+            entries.mapTo(mutableSetOf()) { it.pid }
         )
 
         return entries
@@ -144,24 +146,39 @@ class MainActivity : ComponentActivity() {
 
     private fun killProcess(
         entry: ProcessEntry,
-        onResult: (String) -> Unit
+        onResult: (Result<String>) -> Unit
     ) {
-        ioExecutor.execute {
-            val message = if (!RootManager.hasSuBinary()) {
-                "未检测到 su 可执行文件；当前不能确认 root 权限"
-            } else {
-                val result = RootManager.killProcess(entry.pid)
+        try {
+            ioExecutor.execute {
+                val result = try {
+                    if (!RootManager.hasSuBinary()) {
+                        Result.failure(
+                            IllegalStateException(
+                                "未检测到 su 可执行文件；当前不能确认 root 权限"
+                            )
+                        )
+                    } else {
+                        val killResult = RootManager.killProcess(entry.pid)
+                        if (killResult.ok) {
+                            Result.success(
+                                "已结束 PID=${entry.pid} ${entry.processName}"
+                            )
+                        } else {
+                            Result.failure(
+                                IllegalStateException(killResult.error)
+                            )
+                        }
+                    }
+                } catch (error: Exception) {
+                    Result.failure(error)
+                }
 
-                if (result.ok) {
-                    "已结束 PID=${entry.pid} ${entry.processName}"
-                } else {
-                    "结束失败：${result.error}"
+                runOnUiThread {
+                    onResult(result)
                 }
             }
-
-            runOnUiThread {
-                onResult(message)
-            }
+        } catch (error: Exception) {
+            onResult(Result.failure(error))
         }
     }
 }
