@@ -46,7 +46,7 @@ fun TaskManagerScreen(
     ) -> Unit,
     onKill: (
         ProcessEntry,
-        (String) -> Unit
+        (Result<String>) -> Unit
     ) -> Unit
 ) {
     var uiState by remember {
@@ -82,15 +82,26 @@ fun TaskManagerScreen(
         )
     }
 
+    fun refresh(
+        successStatus: String
+    ) {
+        try {
+            onRefresh { result ->
+                handleRefreshResult(
+                    result = result,
+                    successStatus = successStatus
+                )
+            }
+        } catch (error: Exception) {
+            loading = false
+            status = "刷新失败：${error.message ?: "未知错误"}"
+        }
+    }
+
     LaunchedEffect(Unit) {
         loading = true
-
-        onRefresh { result ->
-            handleRefreshResult(
-                result = result,
-                successStatus = "已加载"
-            )
-        }
+        status = "正在加载"
+        refresh(successStatus = "已加载")
     }
 
     Scaffold(
@@ -127,13 +138,7 @@ fun TaskManagerScreen(
                         if (!loading) {
                             loading = true
                             status = "正在刷新"
-
-                            onRefresh { result ->
-                                handleRefreshResult(
-                                    result = result,
-                                    successStatus = "已刷新"
-                                )
-                            }
+                            refresh(successStatus = "已刷新")
                         }
                     },
                     enabled = !loading
@@ -181,7 +186,7 @@ fun TaskManagerScreen(
                 ) {
                     Text(
                         text =
-                            "检测到 su 可执行文件。结束进程时仍需确认 su 授权是否已经通过。"
+                            "检测到 su 可执行文件。结束进程时仍���确认 su 授权是否已经通过。"
                     )
                 }
 
@@ -293,30 +298,26 @@ fun TaskManagerScreen(
                                     onKill = {
                                         if (!loading) {
                                             loading = true
-                                            status =
-                                                "正在结束进程"
+                                            status = "正在结束进程"
 
-                                            onKill(
-                                                process.entry
-                                            ) { result ->
-                                                status = result
-
-                                                if (
-                                                    result.startsWith(
-                                                        "已结束"
+                                            try {
+                                                onKill(process.entry) { result ->
+                                                    result.fold(
+                                                        onSuccess = { message ->
+                                                            status = message
+                                                            loading = true
+                                                            status = "正在刷新进程列表"
+                                                            refresh(successStatus = "已刷新进程列表")
+                                                        },
+                                                        onFailure = { error ->
+                                                            loading = false
+                                                            status = "结束失败：${error.message ?: "未知错误"}"
+                                                        }
                                                     )
-                                                ) {
-                                                    status = "正在刷新进程列表"
-
-                                                    onRefresh { refreshResult ->
-                                                        handleRefreshResult(
-                                                            result = refreshResult,
-                                                            successStatus = "已刷新进程列表"
-                                                        )
-                                                    }
-                                                } else {
-                                                    loading = false
                                                 }
+                                            } catch (error: Exception) {
+                                                loading = false
+                                                status = "结束失败：${error.message ?: "未知错误"}"
                                             }
                                         }
                                     }
@@ -359,13 +360,18 @@ private fun flattenProcessTree(
     }
 
     val structurallyVisited = mutableSetOf<Int>()
+    val structuralStack = ArrayDeque<ProcessEntry>()
+    roots.asReversed().forEach(structuralStack::addLast)
 
-    fun markSubtree(entry: ProcessEntry) {
-        if (!structurallyVisited.add(entry.pid)) return
-        childrenByPid[entry.pid].orEmpty().forEach(::markSubtree)
+    while (structuralStack.isNotEmpty()) {
+        val entry = structuralStack.removeLast()
+        if (!structurallyVisited.add(entry.pid)) continue
+
+        childrenByPid[entry.pid]
+            .orEmpty()
+            .asReversed()
+            .forEach(structuralStack::addLast)
     }
-
-    roots.forEach(::markSubtree)
 
     val fallbackRoots = mutableListOf<ProcessEntry>()
     val inspectedPids = mutableSetOf<Int>()
@@ -405,29 +411,33 @@ private fun flattenProcessTree(
     val flattened = mutableListOf<VisibleProcess>()
     val displayedPids = mutableSetOf<Int>()
 
-    fun appendVisible(entry: ProcessEntry, depth: Int) {
-        if (!displayedPids.add(entry.pid)) return
+    fun appendVisibleTree(root: ProcessEntry) {
+        val stack = ArrayDeque<Pair<ProcessEntry, Int>>()
+        stack.addLast(root to 0)
 
-        val children = childrenByPid[entry.pid].orEmpty()
-        val isExpanded = entry.pid in expandedPids
+        while (stack.isNotEmpty()) {
+            val (entry, depth) = stack.removeLast()
+            if (!displayedPids.add(entry.pid)) continue
 
-        flattened += VisibleProcess(
-            entry = entry,
-            depth = depth,
-            hasChildren = children.isNotEmpty(),
-            isExpanded = isExpanded
-        )
+            val children = childrenByPid[entry.pid].orEmpty()
+            val isExpanded = entry.pid in expandedPids
 
-        if (isExpanded) {
-            children.forEach { child ->
-                appendVisible(child, depth + 1)
+            flattened += VisibleProcess(
+                entry = entry,
+                depth = depth,
+                hasChildren = children.isNotEmpty(),
+                isExpanded = isExpanded
+            )
+
+            if (isExpanded) {
+                children.asReversed().forEach { child ->
+                    stack.addLast(child to depth + 1)
+                }
             }
         }
     }
 
-    (roots + fallbackRoots).forEach { root ->
-        appendVisible(root, depth = 0)
-    }
+    (roots + fallbackRoots).forEach(::appendVisibleTree)
 
     return flattened
 }
@@ -441,22 +451,18 @@ private fun StatsHeader(stats: SystemStats) {
     ) {
         MetricCard(
             title = "CPU",
-            value =
-                "${stats.cpuPercent}%",
+            value = "${stats.cpuPercent}%",
             modifier = Modifier.weight(1f)
         )
 
         MetricCard(
             title = "内存",
-            value =
-                "${stats.usedRamMb}MB / ${stats.totalRamMb}MB",
+            value = "${stats.usedRamMb}MB / ${stats.totalRamMb}MB",
             modifier = Modifier.weight(1f)
         )
     }
 
-    Spacer(
-        modifier = Modifier.height(8.dp)
-    )
+    Spacer(modifier = Modifier.height(8.dp))
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -465,23 +471,13 @@ private fun StatsHeader(stats: SystemStats) {
     ) {
         MetricCard(
             title = "磁盘",
-            value =
-                "${stats.diskUsedMb}MB / ${stats.diskTotalMb}MB",
+            value = "${stats.diskUsedMb}MB / ${stats.diskTotalMb}MB",
             modifier = Modifier.weight(1f)
         )
 
         MetricCard(
             title = "网络",
-            value =
-                "↓ ${
-                    "%.2f".format(
-                        stats.networkRxMb
-                    )
-                }MB / ↑ ${
-                    "%.2f".format(
-                        stats.networkTxMb
-                    )
-                }MB",
+            value = "↓ ${"%.2f".format(stats.networkRxMb)}MB / ↑ ${"%.2f".format(stats.networkTxMb)}MB",
             modifier = Modifier.weight(1f)
         )
     }
@@ -493,9 +489,7 @@ private fun MetricCard(
     value: String,
     modifier: Modifier = Modifier
 ) {
-    Card(
-        modifier = modifier
-    ) {
+    Card(modifier = modifier) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -503,19 +497,15 @@ private fun MetricCard(
         ) {
             Text(
                 text = title,
-                style =
-                    MaterialTheme.typography.labelMedium
+                style = MaterialTheme.typography.labelMedium
             )
 
-            Spacer(
-                modifier = Modifier.height(8.dp)
-            )
+            Spacer(modifier = Modifier.height(8.dp))
 
             Text(
                 text = value,
                 fontWeight = FontWeight.Bold,
-                style =
-                    MaterialTheme.typography.titleMedium
+                style = MaterialTheme.typography.titleMedium
             )
         }
     }
@@ -526,44 +516,15 @@ private fun ProcessHeader() {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(
-                horizontal = 12.dp,
-                vertical = 10.dp
-            ),
-        horizontalArrangement =
-            Arrangement.SpaceBetween,
-        verticalAlignment =
-            Alignment.CenterVertically
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = "名称",
-            modifier = Modifier.weight(1.5f),
-            fontWeight = FontWeight.Bold
-        )
-
-        Text(
-            text = "PID",
-            modifier = Modifier.weight(0.7f),
-            fontWeight = FontWeight.Bold
-        )
-
-        Text(
-            text = "CPU",
-            modifier = Modifier.weight(0.7f),
-            fontWeight = FontWeight.Bold
-        )
-
-        Text(
-            text = "内存",
-            modifier = Modifier.weight(1f),
-            fontWeight = FontWeight.Bold
-        )
-
-        Text(
-            text = "操作",
-            modifier = Modifier.weight(0.8f),
-            fontWeight = FontWeight.Bold
-        )
+        Text("名称", modifier = Modifier.weight(1.5f), fontWeight = FontWeight.Bold)
+        Text("PID", modifier = Modifier.weight(0.7f), fontWeight = FontWeight.Bold)
+        Text("CPU", modifier = Modifier.weight(0.7f), fontWeight = FontWeight.Bold)
+        Text("内存", modifier = Modifier.weight(1f), fontWeight = FontWeight.Bold)
+        Text("操作", modifier = Modifier.weight(0.8f), fontWeight = FontWeight.Bold)
     }
 }
 
@@ -580,74 +541,46 @@ private fun ProcessRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(
-                horizontal = 12.dp,
-                vertical = 10.dp
-            ),
-        horizontalArrangement =
-            Arrangement.SpaceBetween,
-        verticalAlignment =
-            Alignment.CenterVertically
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Column(
             modifier = Modifier
                 .weight(1.5f)
                 .padding(start = (depth * 16).dp)
         ) {
-            Row(
-                verticalAlignment =
-                    Alignment.CenterVertically
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 if (hasChildren) {
                     Text(
                         text = if (isExpanded) "▼" else "▶",
                         modifier = Modifier
                             .width(22.dp)
                             .clickable(onClick = onToggle),
-                        color =
-                            MaterialTheme.colorScheme.primary,
-                        style =
-                            MaterialTheme.typography.labelSmall
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelSmall
                     )
                 } else {
-                    Spacer(
-                        modifier = Modifier.width(22.dp)
-                    )
+                    Spacer(modifier = Modifier.width(22.dp))
                 }
 
-                Text(
-                    text = entry.appName,
-                    fontWeight = FontWeight.Bold
-                )
+                Text(text = entry.appName, fontWeight = FontWeight.Bold)
             }
 
             Text(
                 text = entry.processName,
                 modifier = Modifier.padding(start = 22.dp),
-                style =
-                    MaterialTheme.typography.bodySmall
+                style = MaterialTheme.typography.bodySmall
             )
         }
 
-        Text(
-            text = entry.pid.toString(),
-            modifier = Modifier.weight(0.7f)
-        )
-
-        Text(
-            text = "${entry.cpuPercent}%",
-            modifier = Modifier.weight(0.7f)
-        )
-
-        Text(
-            text = formatMemory(entry.memoryKb),
-            modifier = Modifier.weight(1f)
-        )
+        Text(text = entry.pid.toString(), modifier = Modifier.weight(0.7f))
+        Text(text = "${entry.cpuPercent}%", modifier = Modifier.weight(0.7f))
+        Text(text = formatMemory(entry.memoryKb), modifier = Modifier.weight(1f))
 
         Button(
             onClick = onKill,
-            enabled =
-                !isBusy && RootManager.hasSuBinary()
+            enabled = !isBusy && RootManager.hasSuBinary()
         ) {
             Text("结束")
         }
