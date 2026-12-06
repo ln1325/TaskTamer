@@ -6,7 +6,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
- data class ExecResult(
+data class ExecResult(
     val ok: Boolean,
     val output: String,
     val error: String,
@@ -30,13 +30,7 @@ object RootManager {
         }
     }
 
-    fun hasSuBinary(): Boolean =
-        rootCandidates.any { candidate -> File(candidate).exists() }
-
-    fun killProcess(pid: Int): ExecResult {
-        if (pid <= 0) return invalidPidResult()
-        return executeRootCommand("kill -9 $pid")
-    }
+    fun hasSuBinary(): Boolean = findSuBinary() != null
 
     /** Kill only if the PID still refers to the process observed by the UI. */
     fun killProcessIfUnchanged(
@@ -48,20 +42,33 @@ object RootManager {
             return ExecResult(false, "", "无效的进程启动时间", -1)
         }
 
-        // /proc/<pid>/stat's start time is field 22. Strip the command name
-        // through its final ')' first, then it is field 20 in the remaining text.
-        // Rechecking inside the su process narrows the gap between validation
-        // and sending the signal; PID-based signaling still has a tiny inherent
-        // check-to-kill race without a pidfd-capable native helper.
+        // /proc/<pid>/stat's start time is field 22. After removing the
+        // parenthesized comm field, it is field 20 in the remaining text.
+        // Rechecking from the root shell narrows the PID-reuse race.
         val command = """
             stat_file=/proc/$pid/stat
-            [ -r "$stat_file" ] || { echo '进程已退出' >&2; exit 3; }
-            current_start=\$(sed 's/^.*) //' "$stat_file" | awk '{print \$20}')
-            [ "$current_start" = "$expectedStartTimeTicks" ] || { echo '进程已退出或 PID 已被复用' >&2; exit 4; }
+            [ -r "${'$'}stat_file" ] || { echo '进程已退出' >&2; exit 3; }
+            current_start=${'$'}(sed 's/^.*) //' "${'$'}stat_file" | awk '{print ${'$'}20}')
+            [ "${'$'}current_start" = "$expectedStartTimeTicks" ] || { echo '进程已退出或 PID 已被复用' >&2; exit 4; }
             kill -9 $pid
         """.trimIndent()
 
         return executeRootCommand(command)
+    }
+
+    private fun findSuBinary(): String? {
+        rootCandidates.firstOrNull { candidate ->
+            val file = File(candidate)
+            file.isFile && file.canExecute()
+        }?.let { return it }
+
+        val path = System.getenv("PATH").orEmpty()
+        return path.split(File.pathSeparatorChar)
+            .asSequence()
+            .filter { it.isNotBlank() }
+            .map { directory -> File(directory, "su") }
+            .firstOrNull { file -> file.isFile && file.canExecute() }
+            ?.absolutePath
     }
 
     private fun invalidPidResult() = ExecResult(
@@ -72,8 +79,11 @@ object RootManager {
     )
 
     private fun executeRootCommand(command: String): ExecResult {
+        val suPath = findSuBinary()
+            ?: return ExecResult(false, "", "未找到可执行的 su", -1)
+
         val process = try {
-            ProcessBuilder("su", "-c", command).start()
+            ProcessBuilder(suPath, "-c", command).start()
         } catch (error: Exception) {
             return ExecResult(
                 ok = false,
@@ -83,9 +93,8 @@ object RootManager {
             )
         }
 
-        // Drain both pipes while su is running. Waiting for process exit before
-        // reading either pipe can deadlock on a full pipe, and readText() before
-        // waitFor() makes the timeout ineffective if su waits for authorization.
+        // Drain stdout and stderr concurrently so neither pipe can fill and
+        // block su, and so waiting for interactive authorization is time-limited.
         val stdoutFuture = streamReader.submit<String> {
             process.inputStream.bufferedReader().use { it.readText() }
         }
@@ -128,7 +137,7 @@ object RootManager {
                     exitCode = exitCode
                 )
             }
-        } catch (error: InterruptedException) {
+        } catch (_: InterruptedException) {
             process.destroyForcibly()
             closeProcessStreams(process)
             stdoutFuture.cancel(true)
