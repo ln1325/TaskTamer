@@ -1,6 +1,7 @@
 package com.example.taskmanager
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,6 +61,10 @@ fun TaskManagerScreen(
         mutableStateOf("就绪")
     }
 
+    var expandedPids by remember {
+        mutableStateOf<Set<Int>>(emptySet())
+    }
+
     LaunchedEffect(Unit) {
         loading = true
 
@@ -100,13 +106,15 @@ fun TaskManagerScreen(
 
                 Button(
                     onClick = {
-                        loading = true
-                        status = "正在刷新"
+                        if (!loading) {
+                            loading = true
+                            status = "正在刷新"
 
-                        onRefresh { state ->
-                            uiState = state
-                            loading = false
-                            status = "已刷新"
+                            onRefresh { state ->
+                                uiState = state
+                                loading = false
+                                status = "已刷新"
+                            }
                         }
                     },
                     enabled = !loading
@@ -220,11 +228,12 @@ fun TaskManagerScreen(
                     ProcessHeader()
                     Divider()
 
-                    val processes =
-                        state?.processes
-                            ?: emptyList()
+                    val visibleProcesses = flattenProcessTree(
+                        processes = state?.processes ?: emptyList(),
+                        expandedPids = expandedPids
+                    )
 
-                    if (processes.isEmpty()) {
+                    if (visibleProcesses.isEmpty()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -243,34 +252,48 @@ fun TaskManagerScreen(
                                 )
                         ) {
                             items(
-                                items = processes,
+                                items = visibleProcesses,
                                 key = { process ->
-                                    process.pid
+                                    process.entry.pid
                                 }
                             ) { process ->
                                 ProcessRow(
-                                    entry = process,
+                                    entry = process.entry,
+                                    depth = process.depth,
+                                    hasChildren = process.hasChildren,
+                                    isExpanded = process.isExpanded,
+                                    isBusy = loading,
+                                    onToggle = {
+                                        expandedPids =
+                                            if (process.entry.pid in expandedPids) {
+                                                expandedPids - process.entry.pid
+                                            } else {
+                                                expandedPids + process.entry.pid
+                                            }
+                                    },
                                     onKill = {
-                                        loading = true
-                                        status =
-                                            "正在结束进程"
+                                        if (!loading) {
+                                            loading = true
+                                            status =
+                                                "正在结束进程"
 
-                                        onKill(
-                                            process
-                                        ) { result ->
-                                            status = result
-                                            loading = false
+                                            onKill(
+                                                process.entry
+                                            ) { result ->
+                                                status = result
 
-                                            if (
-                                                result.startsWith(
-                                                    "已结束"
-                                                )
-                                            ) {
-                                                loading = true
+                                                if (
+                                                    result.startsWith(
+                                                        "已结束"
+                                                    )
+                                                ) {
+                                                    status = "正在刷新进程列表"
 
-                                                onRefresh { refreshed ->
-                                                    uiState =
-                                                        refreshed
+                                                    onRefresh { refreshed ->
+                                                        uiState = refreshed
+                                                        loading = false
+                                                    }
+                                                } else {
                                                     loading = false
                                                 }
                                             }
@@ -284,6 +307,93 @@ fun TaskManagerScreen(
             }
         }
     }
+}
+
+private data class VisibleProcess(
+    val entry: ProcessEntry,
+    val depth: Int,
+    val hasChildren: Boolean,
+    val isExpanded: Boolean
+)
+
+/**
+ * Builds a parent/child view from the available process entries.
+ * Processes whose parent is not in the visible process list are shown as roots.
+ * For parent cycles, one deterministic fallback root is selected per disconnected
+ * component so collapsed descendants are not incorrectly promoted to the top level.
+ */
+private fun flattenProcessTree(
+    processes: List<ProcessEntry>,
+    expandedPids: Set<Int>
+): List<VisibleProcess> {
+    if (processes.isEmpty()) return emptyList()
+
+    val entriesByPid = processes.associateBy { it.pid }
+    val childrenByPid = processes
+        .asSequence()
+        .filter { entry ->
+            entry.parentPid != entry.pid &&
+                entriesByPid.containsKey(entry.parentPid)
+        }
+        .groupBy { it.parentPid }
+
+    val roots = processes.filter { entry ->
+        entry.parentPid <= 0 ||
+            entry.parentPid == entry.pid ||
+            !entriesByPid.containsKey(entry.parentPid)
+    }
+
+    // Mark all structurally reachable entries, regardless of expansion state.
+    // This keeps descendants of collapsed roots from being mistaken for orphaned
+    // processes and appended as top-level rows.
+    val structurallyVisited = mutableSetOf<Int>()
+
+    fun markSubtree(entry: ProcessEntry) {
+        if (!structurallyVisited.add(entry.pid)) return
+        childrenByPid[entry.pid].orEmpty().forEach(::markSubtree)
+    }
+
+    roots.forEach(::markSubtree)
+
+    // Any remaining component has no natural root, which in a single-parent
+    // process graph means it is disconnected by a parent cycle. Promote one
+    // representative only, and structurally account for its entire component.
+    val fallbackRoots = mutableListOf<ProcessEntry>()
+    processes.forEach { entry ->
+        if (entry.pid !in structurallyVisited) {
+            fallbackRoots += entry
+            markSubtree(entry)
+        }
+    }
+
+    val flattened = mutableListOf<VisibleProcess>()
+    val displayedPids = mutableSetOf<Int>()
+
+    fun appendVisible(entry: ProcessEntry, depth: Int) {
+        if (!displayedPids.add(entry.pid)) return
+
+        val children = childrenByPid[entry.pid].orEmpty()
+        val isExpanded = entry.pid in expandedPids
+
+        flattened += VisibleProcess(
+            entry = entry,
+            depth = depth,
+            hasChildren = children.isNotEmpty(),
+            isExpanded = isExpanded
+        )
+
+        if (isExpanded) {
+            children.forEach { child ->
+                appendVisible(child, depth + 1)
+            }
+        }
+    }
+
+    (roots + fallbackRoots).forEach { root ->
+        appendVisible(root, depth = 0)
+    }
+
+    return flattened
 }
 
 @Composable
@@ -424,6 +534,11 @@ private fun ProcessHeader() {
 @Composable
 private fun ProcessRow(
     entry: ProcessEntry,
+    depth: Int,
+    hasChildren: Boolean,
+    isExpanded: Boolean,
+    isBusy: Boolean,
+    onToggle: () -> Unit,
     onKill: () -> Unit
 ) {
     Row(
@@ -439,15 +554,40 @@ private fun ProcessRow(
             Alignment.CenterVertically
     ) {
         Column(
-            modifier = Modifier.weight(1.5f)
+            modifier = Modifier
+                .weight(1.5f)
+                .padding(start = (depth * 16).dp)
         ) {
-            Text(
-                text = entry.appName,
-                fontWeight = FontWeight.Bold
-            )
+            Row(
+                verticalAlignment =
+                    Alignment.CenterVertically
+            ) {
+                if (hasChildren) {
+                    Text(
+                        text = if (isExpanded) "▼" else "▶",
+                        modifier = Modifier
+                            .width(22.dp)
+                            .clickable(onClick = onToggle),
+                        color =
+                            MaterialTheme.colorScheme.primary,
+                        style =
+                            MaterialTheme.typography.labelSmall
+                    )
+                } else {
+                    Spacer(
+                        modifier = Modifier.width(22.dp)
+                    )
+                }
+
+                Text(
+                    text = entry.appName,
+                    fontWeight = FontWeight.Bold
+                )
+            }
 
             Text(
                 text = entry.processName,
+                modifier = Modifier.padding(start = 22.dp),
                 style =
                     MaterialTheme.typography.bodySmall
             )
@@ -471,7 +611,7 @@ private fun ProcessRow(
         Button(
             onClick = onKill,
             enabled =
-                RootManager.hasSuBinary()
+                !isBusy && RootManager.hasSuBinary()
         ) {
             Text("结束")
         }
