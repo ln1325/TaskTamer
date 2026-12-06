@@ -42,7 +42,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun TaskManagerScreen(
     onRefresh: (
-        (TaskManagerUiState) -> Unit
+        (Result<TaskManagerUiState>) -> Unit
     ) -> Unit,
     onKill: (
         ProcessEntry,
@@ -65,13 +65,31 @@ fun TaskManagerScreen(
         mutableStateOf<Set<Int>>(emptySet())
     }
 
+    fun handleRefreshResult(
+        result: Result<TaskManagerUiState>,
+        successStatus: String
+    ) {
+        result.fold(
+            onSuccess = { state ->
+                uiState = state
+                loading = false
+                status = successStatus
+            },
+            onFailure = { error ->
+                loading = false
+                status = "刷新失败：${error.message ?: "未知错误"}"
+            }
+        )
+    }
+
     LaunchedEffect(Unit) {
         loading = true
 
-        onRefresh { state ->
-            uiState = state
-            loading = false
-            status = "已加载"
+        onRefresh { result ->
+            handleRefreshResult(
+                result = result,
+                successStatus = "已加载"
+            )
         }
     }
 
@@ -110,10 +128,11 @@ fun TaskManagerScreen(
                             loading = true
                             status = "正在刷新"
 
-                            onRefresh { state ->
-                                uiState = state
-                                loading = false
-                                status = "已刷新"
+                            onRefresh { result ->
+                                handleRefreshResult(
+                                    result = result,
+                                    successStatus = "已刷新"
+                                )
                             }
                         }
                     },
@@ -289,9 +308,11 @@ fun TaskManagerScreen(
                                                 ) {
                                                     status = "正在刷新进程列表"
 
-                                                    onRefresh { refreshed ->
-                                                        uiState = refreshed
-                                                        loading = false
+                                                    onRefresh { refreshResult ->
+                                                        handleRefreshResult(
+                                                            result = refreshResult,
+                                                            successStatus = "已刷新进程列表"
+                                                        )
                                                     }
                                                 } else {
                                                     loading = false
@@ -316,12 +337,6 @@ private data class VisibleProcess(
     val isExpanded: Boolean
 )
 
-/**
- * Builds a parent/child view from the available process entries.
- * Processes whose parent is not in the visible process list are shown as roots.
- * For parent cycles, one deterministic fallback root is selected per disconnected
- * component so collapsed descendants are not incorrectly promoted to the top level.
- */
 private fun flattenProcessTree(
     processes: List<ProcessEntry>,
     expandedPids: Set<Int>
@@ -343,9 +358,6 @@ private fun flattenProcessTree(
             !entriesByPid.containsKey(entry.parentPid)
     }
 
-    // Mark all structurally reachable entries, regardless of expansion state.
-    // This keeps descendants of collapsed roots from being mistaken for orphaned
-    // processes and appended as top-level rows.
     val structurallyVisited = mutableSetOf<Int>()
 
     fun markSubtree(entry: ProcessEntry) {
@@ -355,9 +367,6 @@ private fun flattenProcessTree(
 
     roots.forEach(::markSubtree)
 
-    // Find cycles by following each process's parent chain. Choose a PID from
-    // the cycle itself (rather than the first unvisited descendant in input
-    // order) as the sole fallback root for that component.
     val fallbackRoots = mutableListOf<ProcessEntry>()
     val inspectedPids = mutableSetOf<Int>()
 
