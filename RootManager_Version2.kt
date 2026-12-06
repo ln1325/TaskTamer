@@ -32,7 +32,11 @@ object RootManager {
 
     fun hasSuBinary(): Boolean = findSuBinary() != null
 
-    /** Kill only if the PID still refers to the process observed by the UI. */
+    /**
+     * Checks the observed start time inside the root shell before signaling.
+     * This narrows, but cannot eliminate, the PID-reuse race between the check
+     * and kill. A strict guarantee requires an atomic pidfd-based native signaler.
+     */
     fun killProcessIfUnchanged(
         pid: Int,
         expectedStartTimeTicks: Long
@@ -44,7 +48,6 @@ object RootManager {
 
         // /proc/<pid>/stat's start time is field 22. After removing the
         // parenthesized comm field, it is field 20 in the remaining text.
-        // Rechecking from the root shell narrows the PID-reuse race.
         val command = """
             stat_file=/proc/$pid/stat
             [ -r "${'$'}stat_file" ] || { echo '进程已退出' >&2; exit 3; }
@@ -95,11 +98,11 @@ object RootManager {
 
         // Drain stdout and stderr concurrently so neither pipe can fill and
         // block su, and so waiting for interactive authorization is time-limited.
-        val stdoutFuture = streamReader.submit<String> {
-            process.inputStream.bufferedReader().use { it.readText() }
+        val stdoutFuture = streamReader.submit<StreamReadResult> {
+            readStream(process.inputStream)
         }
-        val stderrFuture = streamReader.submit<String> {
-            process.errorStream.bufferedReader().use { it.readText() }
+        val stderrFuture = streamReader.submit<StreamReadResult> {
+            readStream(process.errorStream)
         }
 
         return try {
@@ -119,21 +122,27 @@ object RootManager {
                     exitCode = -1
                 )
             } else {
-                val stdout = stdoutFuture.readCapturedOutput()
-                val stderr = stderrFuture.readCapturedOutput()
-                val output = listOf(stdout, stderr)
+                val stdout = stdoutFuture.readCapturedOutput("stdout")
+                val stderr = stderrFuture.readCapturedOutput("stderr")
+                val output = listOf(stdout.text, stderr.text)
                     .filter { it.isNotBlank() }
                     .joinToString("\n")
                 val exitCode = process.exitValue()
+                val readErrors = listOfNotNull(stdout.error, stderr.error)
+                    .joinToString("；")
+                val commandError = if (exitCode == 0) {
+                    ""
+                } else {
+                    output.ifBlank { "命令退出码：$exitCode" }
+                }
+                val error = listOf(commandError, readErrors)
+                    .filter { it.isNotBlank() }
+                    .joinToString("；")
 
                 ExecResult(
                     ok = exitCode == 0,
                     output = output,
-                    error = if (exitCode == 0) {
-                        ""
-                    } else {
-                        output.ifBlank { "命令退出码：$exitCode" }
-                    },
+                    error = error,
                     exitCode = exitCode
                 )
             }
@@ -158,15 +167,31 @@ object RootManager {
         }
     }
 
-    private fun java.util.concurrent.Future<String>.readCapturedOutput(): String =
-        try {
-            get(OUTPUT_DRAIN_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        } catch (_: ExecutionException) {
-            ""
-        } catch (_: TimeoutException) {
-            cancel(true)
-            "读取命令输出超时"
-        }
+    private fun readStream(stream: java.io.InputStream): StreamReadResult = try {
+        StreamReadResult(
+            text = stream.bufferedReader().use { it.readText() },
+            error = null
+        )
+    } catch (error: Exception) {
+        StreamReadResult(
+            text = "",
+            error = "读取进程输出失败：${error.message ?: error.javaClass.simpleName}"
+        )
+    }
+
+    private fun java.util.concurrent.Future<StreamReadResult>.readCapturedOutput(
+        streamName: String
+    ): StreamReadResult = try {
+        get(OUTPUT_DRAIN_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+    } catch (error: ExecutionException) {
+        StreamReadResult(
+            text = "",
+            error = "读取 $streamName 失败：${error.cause?.message ?: error.message ?: "未知错误"}"
+        )
+    } catch (_: TimeoutException) {
+        cancel(true)
+        StreamReadResult(text = "", error = "读取 $streamName 超时")
+    }
 
     private fun closeProcessStreams(process: Process) {
         try {
@@ -185,6 +210,11 @@ object RootManager {
             // Best-effort cleanup after termination.
         }
     }
+
+    private data class StreamReadResult(
+        val text: String,
+        val error: String?
+    )
 
     private const val COMMAND_TIMEOUT_SECONDS = 10L
     private const val TERMINATION_GRACE_SECONDS = 1L
