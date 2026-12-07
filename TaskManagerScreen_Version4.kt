@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -24,6 +25,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,17 +44,17 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun TaskManagerScreen(
     onRefresh: ((Result<TaskManagerUiState>) -> Unit) -> Unit,
-    onKill: (ProcessEntry, (Result<String>) -> Unit) -> Unit
+    onKill: (ProcessEntry, (Result<String>) -> Unit) -> Unit,
+    onLoadThreads: (ProcessEntry, (Result<List<ThreadEntry>>) -> Unit) -> Unit
 ) {
     var uiState by remember { mutableStateOf<TaskManagerUiState?>(null) }
     var loading by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("就绪") }
     var expandedPids by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var selectedProcess by remember { mutableStateOf<ProcessEntry?>(null) }
+    var threadResult by remember { mutableStateOf<Result<List<ThreadEntry>>?>(null) }
 
-    fun handleRefreshResult(
-        result: Result<TaskManagerUiState>,
-        successStatus: String
-    ) {
+    fun handleRefreshResult(result: Result<TaskManagerUiState>, successStatus: String) {
         result.fold(
             onSuccess = { state ->
                 uiState = state
@@ -81,25 +83,61 @@ fun TaskManagerScreen(
         refresh("已加载")
     }
 
-    Scaffold(
-        topBar = { TopAppBar(title = { Text("任务管理器") }) }
-    ) { padding ->
+    selectedProcess?.let { process ->
+        val result = threadResult
+        AlertDialog(
+            onDismissRequest = { selectedProcess = null },
+            title = { Text("线程详情") },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text("${process.appName} · PID ${process.pid}")
+                    Spacer(Modifier.height(8.dp))
+                    when {
+                        result == null -> Box(
+                            Modifier.fillMaxWidth().padding(16.dp),
+                            contentAlignment = Alignment.Center
+                        ) { CircularProgressIndicator() }
+                        result.isFailure -> Text(
+                            "读取线程失败：${result.exceptionOrNull()?.message ?: "进程已退出或系统限制访问"}"
+                        )
+                        result.getOrNull().isNullOrEmpty() -> Text(
+                            "没有可显示的线程，进程可能已退出或系统限制了 /proc 访问。"
+                        )
+                        else -> {
+                            val threads = result.getOrThrow()
+                            Text("共 ${threads.size} 个线程", style = MaterialTheme.typography.bodySmall)
+                            LazyColumn(Modifier.height(300.dp)) {
+                                items(threads, key = { it.tid }) { thread ->
+                                    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                                        Text(thread.name, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            "TID ${thread.tid} · 状态 ${thread.state} · CPU ticks ${thread.cpuTicks}",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                    Divider()
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { selectedProcess = null }) { Text("关闭") }
+            }
+        )
+    }
+
+    Scaffold(topBar = { TopAppBar(title = { Text("任务管理器") }) }) { padding ->
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(12.dp)
+            modifier = Modifier.fillMaxSize().padding(padding).padding(12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "系统概览",
-                    fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.titleMedium
-                )
+                Text("系统概览", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
                 Button(
                     onClick = {
                         if (!loading) {
@@ -122,11 +160,8 @@ fun TaskManagerScreen(
                 Spacer(Modifier.height(16.dp))
             }
 
-            if (loading) {
-                CircularProgressIndicator()
-            } else {
-                Text(status, style = MaterialTheme.typography.bodySmall)
-            }
+            if (loading) CircularProgressIndicator()
+            else Text(status, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(12.dp))
 
             Row(
@@ -134,15 +169,8 @@ fun TaskManagerScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "进程",
-                    fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.titleMedium
-                )
-                Text(
-                    text = "总数: ${state?.processes?.size ?: 0}",
-                    style = MaterialTheme.typography.bodySmall
-                )
+                Text("进程", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                Text("总数: ${state?.processes?.size ?: 0}", style = MaterialTheme.typography.bodySmall)
             }
             Text(
                 text = "进程来源：仅展示当前系统策略允许应用读取的进程，不保证覆盖设备上的全部进程；root/system 权限及 SELinux 策略会影响可见范围。",
@@ -151,11 +179,7 @@ fun TaskManagerScreen(
             )
             Spacer(Modifier.height(8.dp))
 
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            ) {
+            Card(modifier = Modifier.fillMaxWidth().weight(1f)) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     ProcessHeader()
                     Divider()
@@ -163,26 +187,16 @@ fun TaskManagerScreen(
                         processes = state?.processes.orEmpty(),
                         expandedPids = expandedPids
                     )
-
                     if (visibleProcesses.isEmpty()) {
                         Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                                .padding(16.dp),
+                            modifier = Modifier.fillMaxWidth().weight(1f).padding(16.dp),
                             contentAlignment = Alignment.Center
                         ) { Text("暂无可见进程") }
                     } else {
                         LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                                .padding(vertical = 8.dp)
+                            modifier = Modifier.fillMaxWidth().weight(1f).padding(vertical = 8.dp)
                         ) {
-                            items(
-                                items = visibleProcesses,
-                                key = { it.entry.pid }
-                            ) { process ->
+                            items(visibleProcesses, key = { it.entry.pid }) { process ->
                                 ProcessRow(
                                     entry = process.entry,
                                     depth = process.depth,
@@ -196,6 +210,15 @@ fun TaskManagerScreen(
                                             expandedPids + process.entry.pid
                                         }
                                     },
+                                    onDetails = {
+                                        selectedProcess = process.entry
+                                        threadResult = null
+                                        try {
+                                            onLoadThreads(process.entry) { result -> threadResult = result }
+                                        } catch (error: Exception) {
+                                            threadResult = Result.failure(error)
+                                        }
+                                    },
                                     onKill = {
                                         if (!loading) {
                                             loading = true
@@ -203,8 +226,8 @@ fun TaskManagerScreen(
                                             try {
                                                 onKill(process.entry) { result ->
                                                     result.fold(
-                                                        onSuccess = { message ->
-                                                            status = message
+                                                        onSuccess = {
+                                                            status = it
                                                             loading = true
                                                             status = "正在刷新进程列表"
                                                             refresh("已刷新进程列表")
@@ -235,18 +258,14 @@ fun TaskManagerScreen(
 private fun RootAccessNotice() {
     val hasSu = RootManager.hasSuBinary()
     Box(
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(if (hasSu) Color(0xFFDBEAFE) else Color(0xFFFDE68A))
             .padding(12.dp)
     ) {
         Text(
-            if (hasSu) {
-                "检测到 su 可执行文件。结束进程时仍需确认 su 授权是否已经通过。"
-            } else {
-                "未检测到 su 可执行文件。此版本仅支持系统概览与进程查看，不能确认是否可以强制结束任意进程。"
-            }
+            if (hasSu) "检测到 su 可执行文件。结束进程时仍需确认 su 授���是否已经通过。"
+            else "未检测到 su 可执行文件。此版本仅支持系统概览与进程查看，不能确认是否可以强制结束任意进程。"
         )
     }
 }
@@ -258,15 +277,10 @@ private data class VisibleProcess(
     val isExpanded: Boolean
 )
 
-private fun flattenProcessTree(
-    processes: List<ProcessEntry>,
-    expandedPids: Set<Int>
-): List<VisibleProcess> {
+private fun flattenProcessTree(processes: List<ProcessEntry>, expandedPids: Set<Int>): List<VisibleProcess> {
     if (processes.isEmpty()) return emptyList()
-
     val entriesByPid = processes.associateBy { it.pid }
-    val childrenByPid = processes
-        .asSequence()
+    val childrenByPid = processes.asSequence()
         .filter { it.parentPid != it.pid && entriesByPid.containsKey(it.parentPid) }
         .groupBy { it.parentPid }
     val roots = processes.filter {
@@ -370,6 +384,7 @@ private fun ProcessRow(
     isExpanded: Boolean,
     isBusy: Boolean,
     onToggle: () -> Unit,
+    onDetails: () -> Unit,
     onKill: () -> Unit
 ) {
     Row(
@@ -386,23 +401,29 @@ private fun ProcessRow(
                         color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.labelSmall
                     )
-                } else {
-                    Spacer(Modifier.width(22.dp))
-                }
-                Text(entry.appName, fontWeight = FontWeight.Bold)
+                } else Spacer(Modifier.width(22.dp))
+                Text(
+                    entry.appName,
+                    Modifier.clickable(onClick = onDetails),
+                    fontWeight = FontWeight.Bold
+                )
             }
             Text(
                 entry.processName,
-                Modifier.padding(start = 22.dp),
+                Modifier.padding(start = 22.dp).clickable(onClick = onDetails),
                 style = MaterialTheme.typography.bodySmall
+            )
+            Text(
+                "查看线程详情",
+                Modifier.padding(start = 22.dp).clickable(onClick = onDetails),
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.labelSmall
             )
         }
         Text(entry.pid.toString(), Modifier.weight(0.7f))
         Text("${entry.cpuPercent}%", Modifier.weight(0.7f))
         Text(formatMemory(entry.memoryKb), Modifier.weight(1f))
-        Button(onClick = onKill, enabled = !isBusy && RootManager.hasSuBinary()) {
-            Text("结束")
-        }
+        Button(onClick = onKill, enabled = !isBusy && RootManager.hasSuBinary()) { Text("结束") }
     }
     Divider()
 }
