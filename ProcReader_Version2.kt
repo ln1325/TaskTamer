@@ -1,6 +1,7 @@
 package com.example.taskmanager
 
 import java.io.File
+import java.io.IOException
 import kotlin.math.roundToInt
 
 data class ProcStat(
@@ -34,33 +35,34 @@ object ProcReader {
     }
 
     /** Reads the thread records visible through /proc/<pid>/task. */
+    @Throws(IOException::class)
     fun readThreads(pid: Int): List<ThreadEntry> {
-        if (pid <= 0) return emptyList()
-        return try {
-            File("/proc/$pid/task").listFiles().orEmpty()
-                .mapNotNull { taskDirectory ->
-                    val tid = taskDirectory.name.toIntOrNull() ?: return@mapNotNull null
-                    val stat = try {
-                        parseStat(File(taskDirectory, "stat").readText())
-                    } catch (_: Exception) {
-                        null
-                    } ?: return@mapNotNull null
-                    val name = try {
-                        File(taskDirectory, "comm").readText().trim()
-                    } catch (_: Exception) {
-                        ""
-                    }
-                    ThreadEntry(
-                        tid = tid,
-                        name = name.ifBlank { "线程 $tid" },
-                        state = stat.state,
-                        cpuTicks = stat.cpuTicks
-                    )
-                }
-                .sortedBy { it.tid }
-        } catch (_: Exception) {
-            emptyList()
-        }
+        require(pid > 0) { "无效的 PID" }
+        val taskDirectory = File("/proc/$pid/task")
+        val taskDirectories = taskDirectory.listFiles()
+            ?: throw IOException("无法读取线程目录，可能进程已退出或权限受限")
+
+        return taskDirectories.mapNotNull { threadDirectory ->
+            val tid = threadDirectory.name.toIntOrNull() ?: return@mapNotNull null
+            val statFile = File(threadDirectory, "stat")
+            val stat = try {
+                parseStat(statFile.readText())
+            } catch (_: Exception) {
+                // A thread can exit while the directory is being enumerated.
+                null
+            } ?: return@mapNotNull null
+            val name = try {
+                File(threadDirectory, "comm").readText().trim()
+            } catch (_: Exception) {
+                ""
+            }
+            ThreadEntry(
+                tid = tid,
+                name = name.ifBlank { "线程 $tid" },
+                state = stat.state,
+                cpuTicks = stat.cpuTicks
+            )
+        }.sortedBy { it.tid }
     }
 
     private fun parseStat(line: String): ProcStat? {
@@ -108,9 +110,15 @@ object ProcessCpuSampler {
     private val previous = mutableMapOf<Int, ProcessCpuSample>()
 
     @Synchronized
-    fun sample(pid: Int, processTicks: Long, systemTotalTicks: Long): Int {
-        val current = ProcessCpuSample(processTicks, systemTotalTicks)
+    fun sample(
+        pid: Int,
+        processTicks: Long,
+        systemTotalTicks: Long,
+        processStartTimeTicks: Long
+    ): Int {
+        val current = ProcessCpuSample(processTicks, systemTotalTicks, processStartTimeTicks)
         val previousSample = previous.put(pid, current) ?: return 0
+        if (previousSample.processStartTimeTicks != processStartTimeTicks) return 0
         val processDelta = processTicks - previousSample.processTicks
         val systemDelta = systemTotalTicks - previousSample.systemTotalTicks
         if (processDelta <= 0L || systemDelta <= 0L) return 0
@@ -124,5 +132,9 @@ object ProcessCpuSampler {
         previous.keys.retainAll(pids)
     }
 
-    private data class ProcessCpuSample(val processTicks: Long, val systemTotalTicks: Long)
+    private data class ProcessCpuSample(
+        val processTicks: Long,
+        val systemTotalTicks: Long,
+        val processStartTimeTicks: Long
+    )
 }

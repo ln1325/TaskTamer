@@ -79,8 +79,13 @@ class MainActivity : ComponentActivity() {
                     processName
                 }
             } ?: processName
-            val cpuPercent = stat?.let {
-                ProcessCpuSampler.sample(pid, it.cpuTicks, systemCpuTicks)
+            val cpuPercent = stat?.takeIf { it.startTimeTicks > 0L }?.let {
+                ProcessCpuSampler.sample(
+                    pid = pid,
+                    processTicks = it.cpuTicks,
+                    systemTotalTicks = systemCpuTicks,
+                    processStartTimeTicks = it.startTimeTicks
+                )
             } ?: 0
             val entry = ProcessEntry(
                 pid = pid,
@@ -149,7 +154,7 @@ class MainActivity : ComponentActivity() {
     ) {
         try {
             ioExecutor.execute {
-                val result = try {
+                val result: Result<List<ThreadEntry>> = try {
                     val expectedStartTime = synchronized(processStartTimes) {
                         processStartTimes[entry]
                     }
@@ -158,7 +163,12 @@ class MainActivity : ComponentActivity() {
                     } else if (ProcReader.readStat(entry.pid)?.startTimeTicks != expectedStartTime) {
                         Result.failure(IllegalStateException("进程已退出或 PID 已被复用，请刷新列表后重试"))
                     } else {
-                        Result.success(ProcReader.readThreads(entry.pid))
+                        val threads = ProcReader.readThreads(entry.pid)
+                        if (ProcReader.readStat(entry.pid)?.startTimeTicks != expectedStartTime) {
+                            Result.failure(IllegalStateException("读取线程期间进程已退出或 PID 已被复用，请刷新列表后重试"))
+                        } else {
+                            Result.success(threads)
+                        }
                     }
                 } catch (error: Exception) {
                     Result.failure(error)

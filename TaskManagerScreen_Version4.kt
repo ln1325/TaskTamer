@@ -53,6 +53,7 @@ fun TaskManagerScreen(
     var expandedPids by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var selectedProcess by remember { mutableStateOf<ProcessEntry?>(null) }
     var threadResult by remember { mutableStateOf<Result<List<ThreadEntry>>?>(null) }
+    var threadRequestId by remember { mutableStateOf(0) }
 
     fun handleRefreshResult(result: Result<TaskManagerUiState>, successStatus: String) {
         result.fold(
@@ -86,7 +87,10 @@ fun TaskManagerScreen(
     selectedProcess?.let { process ->
         val result = threadResult
         AlertDialog(
-            onDismissRequest = { selectedProcess = null },
+            onDismissRequest = {
+                threadRequestId += 1
+                selectedProcess = null
+            },
             title = { Text("线程详情") },
             text = {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -101,7 +105,7 @@ fun TaskManagerScreen(
                             "读取线程失败：${result.exceptionOrNull()?.message ?: "进程已退出或系统限制访问"}"
                         )
                         result.getOrNull().isNullOrEmpty() -> Text(
-                            "没有可显示的线程，进程可能已退出或系统限制了 /proc 访问。"
+                            "没有可显示的线程。"
                         )
                         else -> {
                             val threads = result.getOrThrow()
@@ -123,7 +127,10 @@ fun TaskManagerScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { selectedProcess = null }) { Text("关闭") }
+                TextButton(onClick = {
+                    threadRequestId += 1
+                    selectedProcess = null
+                }) { Text("关闭") }
             }
         )
     }
@@ -211,12 +218,20 @@ fun TaskManagerScreen(
                                         }
                                     },
                                     onDetails = {
+                                        threadRequestId += 1
+                                        val requestId = threadRequestId
                                         selectedProcess = process.entry
                                         threadResult = null
                                         try {
-                                            onLoadThreads(process.entry) { result -> threadResult = result }
+                                            onLoadThreads(process.entry) { result ->
+                                                if (threadRequestId == requestId && selectedProcess === process.entry) {
+                                                    threadResult = result
+                                                }
+                                            }
                                         } catch (error: Exception) {
-                                            threadResult = Result.failure(error)
+                                            if (threadRequestId == requestId && selectedProcess === process.entry) {
+                                                threadResult = Result.failure(error)
+                                            }
                                         }
                                     },
                                     onKill = {
@@ -264,7 +279,7 @@ private fun RootAccessNotice() {
             .padding(12.dp)
     ) {
         Text(
-            if (hasSu) "检测到 su 可执行文件。结束进程时仍需确认 su 授���是否已经通过。"
+            if (hasSu) "检测到 su 可执行文件。结束进程时仍需确认 su 授权是否已经通过。"
             else "未检测到 su 可执行文件。此版本仅支持系统概览与进程查看，不能确认是否可以强制结束任意进程。"
         )
     }
@@ -402,11 +417,7 @@ private fun ProcessRow(
                         style = MaterialTheme.typography.labelSmall
                     )
                 } else Spacer(Modifier.width(22.dp))
-                Text(
-                    entry.appName,
-                    Modifier.clickable(onClick = onDetails),
-                    fontWeight = FontWeight.Bold
-                )
+                Text(entry.appName, Modifier.clickable(onClick = onDetails), fontWeight = FontWeight.Bold)
             }
             Text(
                 entry.processName,
