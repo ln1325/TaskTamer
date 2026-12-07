@@ -82,12 +82,19 @@ object ProcReader {
         if (closingParen < 0 || closingParen + 1 >= line.length) return null
         val fields = line.substring(closingParen + 1).trim().split(Regex("\\s+"))
         if (fields.size <= 19) return null
+
+        val state = fields[0].firstOrNull() ?: return null
+        val parentPid = fields[1].toIntOrNull() ?: return null
+        val userTicks = fields[11].toLongOrNull() ?: return null
+        val systemTicks = fields[12].toLongOrNull() ?: return null
+        val startTimeTicks = fields[19].toLongOrNull()?.takeIf { it > 0L } ?: return null
+
         return ProcStat(
-            state = fields[0].firstOrNull() ?: '?',
-            parentPid = fields[1].toIntOrNull() ?: 0,
-            userTicks = fields[11].toLongOrNull() ?: 0L,
-            systemTicks = fields[12].toLongOrNull() ?: 0L,
-            startTimeTicks = fields[19].toLongOrNull() ?: 0L
+            state = state,
+            parentPid = parentPid,
+            userTicks = userTicks,
+            systemTicks = systemTicks,
+            startTimeTicks = startTimeTicks
         )
     }
 
