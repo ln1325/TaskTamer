@@ -50,30 +50,28 @@ object ProcReader {
         var failedCount = 0
         val threads = taskDirectories.mapNotNull { threadDirectory ->
             val tid = threadDirectory.name.toIntOrNull() ?: return@mapNotNull null
-            val statFile = File(threadDirectory, "stat")
             val stat = try {
-                parseStat(statFile.readText())
+                parseStat(File(threadDirectory, "stat").readText())
             } catch (_: Exception) {
                 // A thread can exit while the directory is being enumerated.
-                failedCount++
-                null
-            } ?: run {
-                failedCount++
                 null
             }
+            if (stat == null) {
+                failedCount++
+                return@mapNotNull null
+            }
+
             val name = try {
                 File(threadDirectory, "comm").readText().trim()
             } catch (_: Exception) {
                 ""
             }
-            stat?.let {
-                ThreadEntry(
-                    tid = tid,
-                    name = name.ifBlank { "线程 $tid" },
-                    state = it.state,
-                    cpuTicks = it.cpuTicks
-                )
-            }
+            ThreadEntry(
+                tid = tid,
+                name = name.ifBlank { "线程 $tid" },
+                state = stat.state,
+                cpuTicks = stat.cpuTicks
+            )
         }.sortedBy { it.tid }
 
         return ThreadReadResult(threads, failedCount)
@@ -113,7 +111,6 @@ object ProcReader {
             } ?: return null
             val values = line.trim().split(Regex("\\s+")).drop(1).mapNotNull { it.toLongOrNull() }
             if (values.size < 4) return null
-
             // Linux guest and guest_nice ticks are already included in user/nice.
             val total = values.take(8).sum()
             CpuTicks(total, values[3] + (values.getOrNull(4) ?: 0L))
