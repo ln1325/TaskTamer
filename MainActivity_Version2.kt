@@ -150,11 +150,11 @@ class MainActivity : ComponentActivity() {
 
     private fun loadThreads(
         entry: ProcessEntry,
-        onResult: (Result<List<ThreadEntry>>) -> Unit
+        onResult: (Result<ThreadReadResult>) -> Unit
     ) {
         try {
             ioExecutor.execute {
-                val result: Result<List<ThreadEntry>> = try {
+                val result: Result<ThreadReadResult> = try {
                     val expectedStartTime = synchronized(processStartTimes) {
                         processStartTimes[entry]
                     }
@@ -163,11 +163,11 @@ class MainActivity : ComponentActivity() {
                     } else if (ProcReader.readStat(entry.pid)?.startTimeTicks != expectedStartTime) {
                         Result.failure(IllegalStateException("进程已退出或 PID 已被复用，请刷新列表后重试"))
                     } else {
-                        val threads = ProcReader.readThreads(entry.pid)
+                        val threadResult = ProcReader.readThreads(entry.pid)
                         if (ProcReader.readStat(entry.pid)?.startTimeTicks != expectedStartTime) {
                             Result.failure(IllegalStateException("读取线程期间进程已退出或 PID 已被复用，请刷新列表后重试"))
                         } else {
-                            Result.success(threads)
+                            Result.success(threadResult)
                         }
                     }
                 } catch (error: Exception) {

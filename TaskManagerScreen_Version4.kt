@@ -45,14 +45,14 @@ import androidx.compose.ui.unit.dp
 fun TaskManagerScreen(
     onRefresh: ((Result<TaskManagerUiState>) -> Unit) -> Unit,
     onKill: (ProcessEntry, (Result<String>) -> Unit) -> Unit,
-    onLoadThreads: (ProcessEntry, (Result<List<ThreadEntry>>) -> Unit) -> Unit
+    onLoadThreads: (ProcessEntry, (Result<ThreadReadResult>) -> Unit) -> Unit
 ) {
     var uiState by remember { mutableStateOf<TaskManagerUiState?>(null) }
     var loading by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("就绪") }
     var expandedPids by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var selectedProcess by remember { mutableStateOf<ProcessEntry?>(null) }
-    var threadResult by remember { mutableStateOf<Result<List<ThreadEntry>>?>(null) }
+    var threadResult by remember { mutableStateOf<Result<ThreadReadResult>?>(null) }
     var threadRequestId by remember { mutableStateOf(0) }
 
     fun handleRefreshResult(result: Result<TaskManagerUiState>, successStatus: String) {
@@ -104,23 +104,33 @@ fun TaskManagerScreen(
                         result.isFailure -> Text(
                             "读取线程失败：${result.exceptionOrNull()?.message ?: "进程已退出或系统限制访问"}"
                         )
-                        result.getOrNull().isNullOrEmpty() -> Text(
-                            "没有可显示的线程。"
-                        )
                         else -> {
-                            val threads = result.getOrThrow()
-                            Text("共 ${threads.size} 个线程", style = MaterialTheme.typography.bodySmall)
-                            LazyColumn(Modifier.height(300.dp)) {
-                                items(threads, key = { it.tid }) { thread ->
-                                    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                                        Text(thread.name, fontWeight = FontWeight.Bold)
-                                        Text(
-                                            "TID ${thread.tid} · 状态 ${thread.state} · CPU ticks ${thread.cpuTicks}",
-                                            style = MaterialTheme.typography.bodySmall
-                                        )
+                            val readResult = result.getOrThrow()
+                            val threads = readResult.threads
+                            if (threads.isEmpty()) {
+                                Text("没有可显示的线程。")
+                            } else {
+                                Text("共 ${threads.size} 个线程", style = MaterialTheme.typography.bodySmall)
+                                LazyColumn(Modifier.height(300.dp)) {
+                                    items(threads, key = { it.tid }) { thread ->
+                                        Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                                            Text(thread.name, fontWeight = FontWeight.Bold)
+                                            Text(
+                                                "TID ${thread.tid} · 状态 ${thread.state} · CPU ticks ${thread.cpuTicks}",
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                        }
+                                        Divider()
                                     }
-                                    Divider()
                                 }
+                            }
+                            if (readResult.failedCount > 0) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    "注意：有 ${readResult.failedCount} 个线程读取失败，列表可能不完整。",
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
                             }
                         }
                     }
@@ -136,9 +146,7 @@ fun TaskManagerScreen(
     }
 
     Scaffold(topBar = { TopAppBar(title = { Text("任务管理器") }) }) { padding ->
-        Column(
-            modifier = Modifier.fillMaxSize().padding(padding).padding(12.dp)
-        ) {
+        Column(modifier = Modifier.fillMaxSize().padding(padding).padding(12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -190,19 +198,14 @@ fun TaskManagerScreen(
                 Column(modifier = Modifier.fillMaxSize()) {
                     ProcessHeader()
                     Divider()
-                    val visibleProcesses = flattenProcessTree(
-                        processes = state?.processes.orEmpty(),
-                        expandedPids = expandedPids
-                    )
+                    val visibleProcesses = flattenProcessTree(processes = state?.processes.orEmpty(), expandedPids = expandedPids)
                     if (visibleProcesses.isEmpty()) {
                         Box(
                             modifier = Modifier.fillMaxWidth().weight(1f).padding(16.dp),
                             contentAlignment = Alignment.Center
                         ) { Text("暂无可见进程") }
                     } else {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxWidth().weight(1f).padding(vertical = 8.dp)
-                        ) {
+                        LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f).padding(vertical = 8.dp)) {
                             items(visibleProcesses, key = { it.entry.pid }) { process ->
                                 ProcessRow(
                                     entry = process.entry,
@@ -285,12 +288,7 @@ private fun RootAccessNotice() {
     }
 }
 
-private data class VisibleProcess(
-    val entry: ProcessEntry,
-    val depth: Int,
-    val hasChildren: Boolean,
-    val isExpanded: Boolean
-)
+private data class VisibleProcess(val entry: ProcessEntry, val depth: Int, val hasChildren: Boolean, val isExpanded: Boolean)
 
 private fun flattenProcessTree(processes: List<ProcessEntry>, expandedPids: Set<Int>): List<VisibleProcess> {
     if (processes.isEmpty()) return emptyList()
@@ -298,9 +296,7 @@ private fun flattenProcessTree(processes: List<ProcessEntry>, expandedPids: Set<
     val childrenByPid = processes.asSequence()
         .filter { it.parentPid != it.pid && entriesByPid.containsKey(it.parentPid) }
         .groupBy { it.parentPid }
-    val roots = processes.filter {
-        it.parentPid <= 0 || it.parentPid == it.pid || !entriesByPid.containsKey(it.parentPid)
-    }
+    val roots = processes.filter { it.parentPid <= 0 || it.parentPid == it.pid || !entriesByPid.containsKey(it.parentPid) }
 
     val structurallyVisited = mutableSetOf<Int>()
     val structuralStack = ArrayDeque<ProcessEntry>()
@@ -357,11 +353,7 @@ private fun StatsHeader(stats: SystemStats) {
     Spacer(Modifier.height(8.dp))
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         MetricCard("磁盘", "${stats.diskUsedMb}MB / ${stats.diskTotalMb}MB", Modifier.weight(1f))
-        MetricCard(
-            "网络",
-            "↓ ${"%.2f".format(stats.networkRxMb)}MB / ↑ ${"%.2f".format(stats.networkTxMb)}MB",
-            Modifier.weight(1f)
-        )
+        MetricCard("网络", "↓ ${"%.2f".format(stats.networkRxMb)}MB / ↑ ${"%.2f".format(stats.networkTxMb)}MB", Modifier.weight(1f))
     }
 }
 
@@ -392,16 +384,7 @@ private fun ProcessHeader() {
 }
 
 @Composable
-private fun ProcessRow(
-    entry: ProcessEntry,
-    depth: Int,
-    hasChildren: Boolean,
-    isExpanded: Boolean,
-    isBusy: Boolean,
-    onToggle: () -> Unit,
-    onDetails: () -> Unit,
-    onKill: () -> Unit
-) {
+private fun ProcessRow(entry: ProcessEntry, depth: Int, hasChildren: Boolean, isExpanded: Boolean, isBusy: Boolean, onToggle: () -> Unit, onDetails: () -> Unit, onKill: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -410,26 +393,12 @@ private fun ProcessRow(
         Column(Modifier.weight(1.5f).padding(start = (depth * 16).dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (hasChildren) {
-                    Text(
-                        if (isExpanded) "▼" else "▶",
-                        Modifier.width(22.dp).clickable(onClick = onToggle),
-                        color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.labelSmall
-                    )
+                    Text(if (isExpanded) "▼" else "▶", Modifier.width(22.dp).clickable(onClick = onToggle), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
                 } else Spacer(Modifier.width(22.dp))
                 Text(entry.appName, Modifier.clickable(onClick = onDetails), fontWeight = FontWeight.Bold)
             }
-            Text(
-                entry.processName,
-                Modifier.padding(start = 22.dp).clickable(onClick = onDetails),
-                style = MaterialTheme.typography.bodySmall
-            )
-            Text(
-                "查看线程详情",
-                Modifier.padding(start = 22.dp).clickable(onClick = onDetails),
-                color = MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.labelSmall
-            )
+            Text(entry.processName, Modifier.padding(start = 22.dp).clickable(onClick = onDetails), style = MaterialTheme.typography.bodySmall)
+            Text("查看线程详情", Modifier.padding(start = 22.dp).clickable(onClick = onDetails), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
         }
         Text(entry.pid.toString(), Modifier.weight(0.7f))
         Text("${entry.cpuPercent}%", Modifier.weight(0.7f))

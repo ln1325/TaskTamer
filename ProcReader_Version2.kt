@@ -23,6 +23,11 @@ data class ThreadEntry(
     val cpuTicks: Long
 )
 
+data class ThreadReadResult(
+    val threads: List<ThreadEntry>,
+    val failedCount: Int
+)
+
 object ProcReader {
 
     fun readStat(pid: Int): ProcStat? {
@@ -36,33 +41,42 @@ object ProcReader {
 
     /** Reads the thread records visible through /proc/<pid>/task. */
     @Throws(IOException::class)
-    fun readThreads(pid: Int): List<ThreadEntry> {
+    fun readThreads(pid: Int): ThreadReadResult {
         require(pid > 0) { "无效的 PID" }
         val taskDirectory = File("/proc/$pid/task")
         val taskDirectories = taskDirectory.listFiles()
             ?: throw IOException("无法读取线程目录，可能进程已退出或权限受限")
 
-        return taskDirectories.mapNotNull { threadDirectory ->
+        var failedCount = 0
+        val threads = taskDirectories.mapNotNull { threadDirectory ->
             val tid = threadDirectory.name.toIntOrNull() ?: return@mapNotNull null
             val statFile = File(threadDirectory, "stat")
             val stat = try {
                 parseStat(statFile.readText())
             } catch (_: Exception) {
                 // A thread can exit while the directory is being enumerated.
+                failedCount++
                 null
-            } ?: return@mapNotNull null
+            } ?: run {
+                failedCount++
+                null
+            }
             val name = try {
                 File(threadDirectory, "comm").readText().trim()
             } catch (_: Exception) {
                 ""
             }
-            ThreadEntry(
-                tid = tid,
-                name = name.ifBlank { "线程 $tid" },
-                state = stat.state,
-                cpuTicks = stat.cpuTicks
-            )
+            stat?.let {
+                ThreadEntry(
+                    tid = tid,
+                    name = name.ifBlank { "线程 $tid" },
+                    state = it.state,
+                    cpuTicks = it.cpuTicks
+                )
+            }
         }.sortedBy { it.tid }
+
+        return ThreadReadResult(threads, failedCount)
     }
 
     private fun parseStat(line: String): ProcStat? {
@@ -101,7 +115,6 @@ object ProcReader {
             if (values.size < 4) return null
 
             // Linux guest and guest_nice ticks are already included in user/nice.
-            // Sum only the first eight fields so those ticks are not counted twice.
             val total = values.take(8).sum()
             CpuTicks(total, values[3] + (values.getOrNull(4) ?: 0L))
         } catch (_: Exception) {
