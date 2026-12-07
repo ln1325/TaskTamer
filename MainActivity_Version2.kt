@@ -14,27 +14,17 @@ import java.util.concurrent.Executors
 
 class MainActivity : ComponentActivity() {
 
-    private val ioExecutor: ExecutorService =
-        Executors.newSingleThreadExecutor()
+    private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
         setContent {
             val dark = isSystemInDarkTheme()
-
-            MaterialTheme(
-                colorScheme =
-                    if (dark) darkColorScheme()
-                    else lightColorScheme()
-            ) {
+            MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
                 TaskManagerScreen(
-                    onRefresh = { callback ->
-                        refreshTaskData(callback)
-                    },
-                    onKill = { entry, callback ->
-                        killProcess(entry, callback)
-                    }
+                    onRefresh = { callback -> refreshTaskData(callback) },
+                    onKill = { entry, callback -> killProcess(entry, callback) },
+                    onLoadThreads = { entry, callback -> loadThreads(entry, callback) }
                 )
             }
         }
@@ -45,23 +35,15 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private fun refreshTaskData(
-        onResult: (TaskManagerUiState) -> Unit
-    ) {
+    private fun refreshTaskData(onResult: (TaskManagerUiState) -> Unit) {
         ioExecutor.execute {
             try {
-                val stats = SystemStatsProvider.collect(this)
-                val processes = listRunningProcesses()
-
                 val state = TaskManagerUiState(
-                    stats = stats,
-                    processes = processes
+                    stats = SystemStatsProvider.collect(this),
+                    processes = listRunningProcesses()
                 )
-
-                runOnUiThread {
-                    onResult(state)
-                }
-            } catch (error: Exception) {
+                runOnUiThread { onResult(state) }
+            } catch (_: Exception) {
                 runOnUiThread {
                     onResult(
                         TaskManagerUiState(
@@ -83,56 +65,31 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun listRunningProcesses(): List<ProcessEntry> {
-        val activityManager =
-            getSystemService(ActivityManager::class.java)
-                ?: return emptyList()
-
+        val activityManager = getSystemService(ActivityManager::class.java) ?: return emptyList()
         val packageManager = packageManager
-        val runningProcesses =
-            activityManager.runningAppProcesses
-                ?: return emptyList()
+        val runningProcesses = activityManager.runningAppProcesses ?: return emptyList()
+        val systemCpuTicks = ProcReader.readSystemCpuTicks()?.total ?: 0L
 
-        val systemCpuTicks =
-            ProcReader.readSystemCpuTicks()?.total
-                ?: 0L
-
-        val entries = runningProcesses
-            .asSequence()
+        val entries = runningProcesses.asSequence()
             .filter { it.pid > 0 }
             .mapNotNull { process ->
-                val packageName =
-                    process.pkgList?.firstOrNull()
-                        ?: process.processName
-
+                val packageName = process.pkgList?.firstOrNull() ?: process.processName
                 val appInfo = try {
-                    packageManager.getApplicationInfo(
-                        packageName,
-                        PackageManager.GET_META_DATA
-                    )
+                    packageManager.getApplicationInfo(packageName, PackageManager.GET_META_DATA)
                 } catch (_: Exception) {
                     null
                 } ?: return@mapNotNull null
-
                 val appName = try {
-                    packageManager
-                        .getApplicationLabel(appInfo)
-                        .toString()
+                    packageManager.getApplicationLabel(appInfo).toString()
                 } catch (_: Exception) {
                     process.processName
                 }
-
                 val stat = ProcReader.readStat(process.pid)
-
                 val cpuPercent = if (stat != null) {
-                    ProcessCpuSampler.sample(
-                        pid = process.pid,
-                        processTicks = stat.cpuTicks,
-                        systemTotalTicks = systemCpuTicks
-                    )
+                    ProcessCpuSampler.sample(process.pid, stat.cpuTicks, systemCpuTicks)
                 } else {
                     0
                 }
-
                 ProcessEntry(
                     pid = process.pid,
                     processName = process.processName,
@@ -147,34 +104,27 @@ class MainActivity : ComponentActivity() {
             .sortedByDescending { it.memoryKb }
             .toList()
 
-        ProcessCpuSampler.retainPids(
-            entries
-                .mapTo(mutableSetOf()) { it.pid }
-        )
-
+        ProcessCpuSampler.retainPids(entries.mapTo(mutableSetOf()) { it.pid })
         return entries
     }
 
-    private fun killProcess(
-        entry: ProcessEntry,
-        onResult: (String) -> Unit
-    ) {
+    private fun loadThreads(entry: ProcessEntry, onResult: (List<ThreadEntry>) -> Unit) {
+        ioExecutor.execute {
+            val threads = ProcReader.readThreads(entry.pid)
+            runOnUiThread { onResult(threads) }
+        }
+    }
+
+    private fun killProcess(entry: ProcessEntry, onResult: (String) -> Unit) {
         ioExecutor.execute {
             val message = if (!RootManager.hasSuBinary()) {
                 "未检测到 su 可执行文件；当前不能确认 root 权限"
             } else {
                 val result = RootManager.killProcess(entry.pid)
-
-                if (result.ok) {
-                    "已结束 PID=${entry.pid} ${entry.processName}"
-                } else {
-                    "结束失败：${result.error}"
-                }
+                if (result.ok) "已结束 PID=${entry.pid} ${entry.processName}"
+                else "结束失败：${result.error}"
             }
-
-            runOnUiThread {
-                onResult(message)
-            }
+            runOnUiThread { onResult(message) }
         }
     }
 }
