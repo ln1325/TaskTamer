@@ -99,7 +99,11 @@ object ProcReader {
             } ?: return null
             val values = line.trim().split(Regex("\\s+")).drop(1).mapNotNull { it.toLongOrNull() }
             if (values.size < 4) return null
-            CpuTicks(values.sum(), values[3] + (values.getOrNull(4) ?: 0L))
+
+            // Linux guest and guest_nice ticks are already included in user/nice.
+            // Sum only the first eight fields so those ticks are not counted twice.
+            val total = values.take(8).sum()
+            CpuTicks(total, values[3] + (values.getOrNull(4) ?: 0L))
         } catch (_: Exception) {
             null
         }
