@@ -39,6 +39,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -85,28 +87,34 @@ fun TaskManagerScreen(
         refresh("已加载")
     }
 
+    // Await each sample's callback before delaying and scheduling the next one.
+    // This ensures a slow callback cannot build up an unbounded executor queue.
     LaunchedEffect(Unit) {
         while (true) {
             delay(2_000)
             try {
-                onRefreshStats { result ->
-                    result.fold(
-                        onSuccess = { stats ->
-                            val current = uiState
-                            uiState = if (current == null) {
-                                TaskManagerUiState(stats = stats, processes = emptyList())
-                            } else {
-                                current.copy(stats = stats)
-                            }
-                            status = "系统指标已更新"
-                        },
-                        onFailure = { error ->
-                            status = "指标更新失败：${error.message ?: "未知错误"}"
-                        }
-                    )
+                val result = suspendCancellableCoroutine<Result<SystemStats>> { continuation ->
+                    onRefreshStats { value ->
+                        if (continuation.isActive) continuation.resume(value)
+                    }
+                }
+                result.onSuccess { stats ->
+                    val current = uiState
+                    uiState = if (current == null) {
+                        TaskManagerUiState(stats = stats, processes = emptyList())
+                    } else {
+                        current.copy(stats = stats)
+                    }
+                    // Background sampling intentionally does not overwrite operation status.
+                }.onFailure { error ->
+                    if (!loading) {
+                        status = "指标更新失败：${error.message ?: "未知错误"}"
+                    }
                 }
             } catch (error: Exception) {
-                status = "指标更新失败：${error.message ?: "未知错误"}"
+                if (!loading) {
+                    status = "指标更新失败：${error.message ?: "未知错误"}"
+                }
             }
         }
     }
