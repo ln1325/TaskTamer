@@ -53,7 +53,14 @@ class MainActivity : ComponentActivity() {
                 } catch (error: Exception) {
                     Result.failure(error)
                 }
-                runOnUiThread { onResult(result) }
+
+                runOnUiThread {
+                    try {
+                        onResult(result)
+                    } catch (_: Exception) {
+                        // The UI callback is not allowed to prevent cleanup or a retry.
+                    }
+                }
             }
         } catch (error: Exception) {
             onResult(Result.failure(error))
@@ -68,7 +75,14 @@ class MainActivity : ComponentActivity() {
                 } catch (error: Exception) {
                     Result.failure(error)
                 }
-                runOnUiThread { onResult(result) }
+
+                runOnUiThread {
+                    try {
+                        onResult(result)
+                    } catch (_: Exception) {
+                        // A callback exception must not leave the UI sampler waiting.
+                    }
+                }
             }
         } catch (error: Exception) {
             onResult(Result.failure(error))

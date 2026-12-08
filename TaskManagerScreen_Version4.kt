@@ -38,6 +38,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
@@ -75,6 +76,8 @@ fun TaskManagerScreen(
     fun refresh(successStatus: String) {
         try {
             onRefresh { result -> handleRefreshResult(result, successStatus) }
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Exception) {
             loading = false
             status = "刷新失败：${error.message ?: "未知错误"}"
@@ -87,17 +90,27 @@ fun TaskManagerScreen(
         refresh("已加载")
     }
 
-    // Do not schedule another stats request until this one calls back.
-    // This keeps the single-thread executor queue bounded even if sampling is slow.
+    // Wait for exactly one stats callback before scheduling the next request.
+    // The implementation is required to always call back on success, failure,
+    // submission failure, or shutdown; no timeout or overlapping request is added.
     LaunchedEffect(Unit) {
         while (true) {
             delay(2_000)
             try {
                 val result = suspendCancellableCoroutine<Result<SystemStats>> { continuation ->
-                    onRefreshStats { value ->
-                        if (continuation.isActive) continuation.resume(value)
+                    try {
+                        onRefreshStats { value ->
+                            if (continuation.isActive) continuation.resume(value)
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        if (continuation.isActive) {
+                            continuation.resume(Result.failure(error))
+                        }
                     }
                 }
+
                 result.fold(
                     onSuccess = { stats ->
                         val current = uiState
@@ -113,6 +126,8 @@ fun TaskManagerScreen(
                         }
                     }
                 )
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
                 if (!loading) {
                     status = "指标更新失败：${error.message ?: "未知错误"}"
