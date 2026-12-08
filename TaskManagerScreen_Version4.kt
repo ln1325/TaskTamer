@@ -38,10 +38,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeout
 import kotlin.coroutines.resume
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -79,7 +77,7 @@ fun TaskManagerScreen(
             onRefresh { result -> handleRefreshResult(result, successStatus) }
         } catch (error: Exception) {
             loading = false
-            status = "刷新失败���${error.message ?: "未知错误"}"
+            status = "刷新失败：${error.message ?: "未知错误"}"
         }
     }
 
@@ -89,35 +87,32 @@ fun TaskManagerScreen(
         refresh("已加载")
     }
 
-    // Wait for one callback or a bounded timeout before scheduling the next sample.
-    // This avoids a stuck callback permanently stopping the loop or building a queue.
+    // Do not schedule another stats request until this one calls back.
+    // This keeps the single-thread executor queue bounded even if sampling is slow.
     LaunchedEffect(Unit) {
         while (true) {
             delay(2_000)
             try {
-                val result = withTimeout(5_000) {
-                    suspendCancellableCoroutine<Result<SystemStats>> { continuation ->
-                        onRefreshStats { value ->
-                            if (continuation.isActive) continuation.resume(value)
+                val result = suspendCancellableCoroutine<Result<SystemStats>> { continuation ->
+                    onRefreshStats { value ->
+                        if (continuation.isActive) continuation.resume(value)
+                    }
+                }
+                result.fold(
+                    onSuccess = { stats ->
+                        val current = uiState
+                        uiState = if (current == null) {
+                            TaskManagerUiState(stats = stats, processes = emptyList())
+                        } else {
+                            current.copy(stats = stats)
+                        }
+                    },
+                    onFailure = { error ->
+                        if (!loading) {
+                            status = "指标更新失败：${error.message ?: "未知错误"}"
                         }
                     }
-                }
-                result.onSuccess { stats ->
-                    val current = uiState
-                    uiState = if (current == null) {
-                        TaskManagerUiState(stats = stats, processes = emptyList())
-                    } else {
-                        current.copy(stats = stats)
-                    }
-                }.onFailure { error ->
-                    if (!loading) {
-                        status = "指标更新失败：${error.message ?: "未知错误"}"
-                    }
-                }
-            } catch (_: TimeoutCancellationException) {
-                if (!loading) {
-                    status = "指标采样超时"
-                }
+                )
             } catch (error: Exception) {
                 if (!loading) {
                     status = "指标更新失败：${error.message ?: "未知错误"}"
@@ -135,7 +130,7 @@ fun TaskManagerScreen(
             },
             title = { Text("线程详情") },
             text = {
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth()) {
                     Text("${process.appName} · PID ${process.pid}")
                     Spacer(Modifier.height(8.dp))
                     when {
@@ -148,13 +143,12 @@ fun TaskManagerScreen(
                         )
                         else -> {
                             val readResult = result.getOrThrow()
-                            val threads = readResult.threads
-                            if (threads.isEmpty()) {
+                            if (readResult.threads.isEmpty()) {
                                 Text("没有可显示的线程。")
                             } else {
-                                Text("共 ${threads.size} 个线程", style = MaterialTheme.typography.bodySmall)
+                                Text("共 ${readResult.threads.size} 个线程", style = MaterialTheme.typography.bodySmall)
                                 LazyColumn(Modifier.height(300.dp)) {
-                                    items(threads, key = { it.tid }) { thread ->
+                                    items(readResult.threads, key = { it.tid }) { thread ->
                                         Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                                             Text(thread.name, fontWeight = FontWeight.Bold)
                                             Text(
@@ -188,9 +182,9 @@ fun TaskManagerScreen(
     }
 
     Scaffold(topBar = { TopAppBar(title = { Text("任务管理器") }) }) { padding ->
-        Column(modifier = Modifier.fillMaxSize().padding(padding).padding(12.dp)) {
+        Column(Modifier.fillMaxSize().padding(padding).padding(12.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -217,12 +211,11 @@ fun TaskManagerScreen(
                 Spacer(Modifier.height(16.dp))
             }
 
-            if (loading) CircularProgressIndicator()
-            else Text(status, style = MaterialTheme.typography.bodySmall)
+            if (loading) CircularProgressIndicator() else Text(status, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(12.dp))
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -230,24 +223,24 @@ fun TaskManagerScreen(
                 Text("总数: ${state?.processes?.size ?: 0}", style = MaterialTheme.typography.bodySmall)
             }
             Text(
-                text = "进程来源：仅展示当前系统策略允许应用读取的进程，不保证覆盖设备上的全部进程；root/system 权限及 SELinux 策略会影响可见范围。",
+                "进程来源：仅展示当前系统策略允许应用读取的进程，不保证覆盖设备上的全部进程；root/system 权限及 SELinux 策略会影响可见范围。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(8.dp))
 
-            Card(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                Column(modifier = Modifier.fillMaxSize()) {
+            Card(Modifier.fillMaxWidth().weight(1f)) {
+                Column(Modifier.fillMaxSize()) {
                     ProcessHeader()
                     Divider()
-                    val visibleProcesses = flattenProcessTree(processes = state?.processes.orEmpty(), expandedPids = expandedPids)
+                    val visibleProcesses = flattenProcessTree(state?.processes.orEmpty(), expandedPids)
                     if (visibleProcesses.isEmpty()) {
                         Box(
-                            modifier = Modifier.fillMaxWidth().weight(1f).padding(16.dp),
+                            Modifier.fillMaxWidth().weight(1f).padding(16.dp),
                             contentAlignment = Alignment.Center
                         ) { Text("暂无可见进程") }
                     } else {
-                        LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f).padding(vertical = 8.dp)) {
+                        LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(vertical = 8.dp)) {
                             items(visibleProcesses, key = { it.entry.pid }) { process ->
                                 ProcessRow(
                                     entry = process.entry,
@@ -287,7 +280,6 @@ fun TaskManagerScreen(
                                                 onKill(process.entry) { result ->
                                                     result.fold(
                                                         onSuccess = {
-                                                            status = it
                                                             loading = true
                                                             status = "正在刷新进程列表"
                                                             refresh("已刷新进程列表")
@@ -318,7 +310,7 @@ fun TaskManagerScreen(
 private fun RootAccessNotice() {
     val hasSu = RootManager.hasSuBinary()
     Box(
-        modifier = Modifier.fillMaxWidth()
+        Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(if (hasSu) Color(0xFFDBEAFE) else Color(0xFFFDE68A))
             .padding(12.dp)
@@ -400,11 +392,7 @@ private fun StatsHeader(stats: SystemStats) {
         MetricCard("系统数据分区", "${stats.diskUsedMb}MB / ${stats.diskTotalMb}MB", Modifier.weight(1f))
     }
     Spacer(Modifier.height(8.dp))
-    CpuCurveChart(
-        history = stats.cpuHistory,
-        currentPercent = stats.cpuPercent,
-        modifier = Modifier.fillMaxWidth()
-    )
+    CpuCurveChart(stats.cpuHistory, stats.cpuPercent, Modifier.fillMaxWidth())
     Spacer(Modifier.height(8.dp))
     MetricCard(
         "网络实时速度",
@@ -464,26 +452,11 @@ private fun ProcessRow(
                         color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.labelSmall
                     )
-                } else {
-                    Spacer(Modifier.width(22.dp))
-                }
-                Text(
-                    entry.appName,
-                    Modifier.clickable(onClick = onDetails),
-                    fontWeight = FontWeight.Bold
-                )
+                } else Spacer(Modifier.width(22.dp))
+                Text(entry.appName, Modifier.clickable(onClick = onDetails), fontWeight = FontWeight.Bold)
             }
-            Text(
-                entry.processName,
-                Modifier.padding(start = 22.dp).clickable(onClick = onDetails),
-                style = MaterialTheme.typography.bodySmall
-            )
-            Text(
-                "查看线程详情",
-                Modifier.padding(start = 22.dp).clickable(onClick = onDetails),
-                color = MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.labelSmall
-            )
+            Text(entry.processName, Modifier.padding(start = 22.dp).clickable(onClick = onDetails), style = MaterialTheme.typography.bodySmall)
+            Text("查看线程详情", Modifier.padding(start = 22.dp).clickable(onClick = onDetails), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
         }
         Text(entry.pid.toString(), Modifier.weight(0.7f))
         Text("${entry.cpuPercent}%", Modifier.weight(0.7f))
