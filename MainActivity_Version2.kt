@@ -107,9 +107,12 @@ class MainActivity : ComponentActivity() {
 
         return {
             synchronized(statsLock) {
-                val toCancel = statsFuture
-                statsFuture = null
-                toCancel?.cancel(true)
+                if (statsFuture === future) {
+                    statsFuture = null
+                }
+                // Only cancel the Future created for this invocation; an old
+                // request's cancellation closure must not affect a newer request.
+                future.cancel(true)
             }
         }
     }
