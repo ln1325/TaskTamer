@@ -38,8 +38,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
 import kotlin.coroutines.resume
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -87,15 +89,17 @@ fun TaskManagerScreen(
         refresh("已加载")
     }
 
-    // Await each sample's callback before delaying and scheduling the next one.
-    // This ensures a slow callback cannot build up an unbounded executor queue.
+    // Wait for one callback or a bounded timeout before scheduling the next sample.
+    // This avoids a stuck callback permanently stopping the loop or building a queue.
     LaunchedEffect(Unit) {
         while (true) {
             delay(2_000)
             try {
-                val result = suspendCancellableCoroutine<Result<SystemStats>> { continuation ->
-                    onRefreshStats { value ->
-                        if (continuation.isActive) continuation.resume(value)
+                val result = withTimeout(5_000) {
+                    suspendCancellableCoroutine<Result<SystemStats>> { continuation ->
+                        onRefreshStats { value ->
+                            if (continuation.isActive) continuation.resume(value)
+                        }
                     }
                 }
                 result.onSuccess { stats ->
@@ -105,11 +109,14 @@ fun TaskManagerScreen(
                     } else {
                         current.copy(stats = stats)
                     }
-                    // Background sampling intentionally does not overwrite operation status.
                 }.onFailure { error ->
                     if (!loading) {
                         status = "指标更新失败：${error.message ?: "未知错误"}"
                     }
+                }
+            } catch (_: TimeoutCancellationException) {
+                if (!loading) {
+                    status = "指标采样超时"
                 }
             } catch (error: Exception) {
                 if (!loading) {
