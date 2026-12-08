@@ -27,6 +27,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
                 TaskManagerScreen(
                     onRefresh = { callback -> refreshTaskData(callback) },
+                    onRefreshStats = { callback -> refreshSystemStats(callback) },
                     onKill = { entry, callback -> killProcess(entry, callback) },
                     onLoadThreads = { entry, callback -> loadThreads(entry, callback) }
                 )
@@ -49,6 +50,21 @@ class MainActivity : ComponentActivity() {
                             processes = listRunningProcesses()
                         )
                     )
+                } catch (error: Exception) {
+                    Result.failure(error)
+                }
+                runOnUiThread { onResult(result) }
+            }
+        } catch (error: Exception) {
+            onResult(Result.failure(error))
+        }
+    }
+
+    private fun refreshSystemStats(onResult: (Result<SystemStats>) -> Unit) {
+        try {
+            ioExecutor.execute {
+                val result = try {
+                    Result.success(SystemStatsProvider.collect(this))
                 } catch (error: Exception) {
                     Result.failure(error)
                 }

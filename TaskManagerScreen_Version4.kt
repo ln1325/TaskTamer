@@ -44,6 +44,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun TaskManagerScreen(
     onRefresh: ((Result<TaskManagerUiState>) -> Unit) -> Unit,
+    onRefreshStats: ((Result<SystemStats>) -> Unit) -> Unit,
     onKill: (ProcessEntry, (Result<String>) -> Unit) -> Unit,
     onLoadThreads: (ProcessEntry, (Result<ThreadReadResult>) -> Unit) -> Unit
 ) {
@@ -87,10 +88,25 @@ fun TaskManagerScreen(
     LaunchedEffect(Unit) {
         while (true) {
             delay(2_000)
-            if (!loading) {
-                loading = true
-                status = "正在采样"
-                refresh("CPU 与网络已更新")
+            try {
+                onRefreshStats { result ->
+                    result.fold(
+                        onSuccess = { stats ->
+                            val current = uiState
+                            uiState = if (current == null) {
+                                TaskManagerUiState(stats = stats, processes = emptyList())
+                            } else {
+                                current.copy(stats = stats)
+                            }
+                            status = "系统指标已更新"
+                        },
+                        onFailure = { error ->
+                            status = "指标更新失败：${error.message ?: "未知错误"}"
+                        }
+                    )
+                }
+            } catch (error: Exception) {
+                status = "指标更新失败：${error.message ?: "未知错误"}"
             }
         }
     }
