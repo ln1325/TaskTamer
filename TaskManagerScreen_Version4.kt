@@ -89,8 +89,8 @@ fun TaskManagerScreen(
             delay(2_000)
             if (!loading) {
                 loading = true
-                status = "正在采样 CPU"
-                refresh("CPU 已更新")
+                status = "正在采样"
+                refresh("CPU 与网络已更新")
             }
         }
     }
@@ -366,7 +366,7 @@ private fun flattenProcessTree(processes: List<ProcessEntry>, expandedPids: Set<
 private fun StatsHeader(stats: SystemStats) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         MetricCard("内存", "${stats.usedRamMb}MB / ${stats.totalRamMb}MB", Modifier.weight(1f))
-        MetricCard("磁盘", "${stats.diskUsedMb}MB / ${stats.diskTotalMb}MB", Modifier.weight(1f))
+        MetricCard("系统数据分区", "${stats.diskUsedMb}MB / ${stats.diskTotalMb}MB", Modifier.weight(1f))
     }
     Spacer(Modifier.height(8.dp))
     CpuCurveChart(
@@ -376,8 +376,8 @@ private fun StatsHeader(stats: SystemStats) {
     )
     Spacer(Modifier.height(8.dp))
     MetricCard(
-        "网络",
-        "↓ ${"%.2f".format(stats.networkRxMb)}MB / ↑ ${"%.2f".format(stats.networkTxMb)}MB",
+        "网络实时速度",
+        "↓ ${"%.2f".format(stats.networkRxMb)}MB/s / ↑ ${"%.2f".format(stats.networkTxMb)}MB/s",
         Modifier.fillMaxWidth()
     )
 }

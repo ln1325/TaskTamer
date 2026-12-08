@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.TrafficStats
 import android.os.Environment
 import android.os.StatFs
+import android.os.SystemClock
 import java.io.File
 import java.util.ArrayDeque
 
@@ -21,6 +22,7 @@ data class SystemStats(
 object SystemStatsProvider {
 
     private var previousCpuTicks: CpuTicks? = null
+    private var previousNetwork: NetworkSnapshot? = null
     private val cpuHistory = ArrayDeque<Int>()
 
     private const val CPU_HISTORY_SIZE = 30
@@ -28,8 +30,8 @@ object SystemStatsProvider {
     @Synchronized
     fun collect(context: Context): SystemStats {
         val memory = readMemoryInfo()
-        val disk = readDiskInfo()
-        val network = readNetworkTraffic()
+        val disk = readInternalStorageInfo()
+        val network = readNetworkRate()
         val cpu = readCpuLoadEstimate()
 
         while (cpuHistory.size >= CPU_HISTORY_SIZE) {
@@ -84,10 +86,12 @@ object SystemStatsProvider {
             .split(Regex("\\s+"))
             .firstOrNull()
 
-    private fun readDiskInfo(): Pair<Long, Long> {
+    private fun readInternalStorageInfo(): Pair<Long, Long> {
         return try {
-            val root = Environment.getRootDirectory()
-            val statFs = StatFs(root.absolutePath)
+            // Environment.getDataDirectory() points to Android's internal /data partition,
+            // which better represents the user-visible internal storage than /system.
+            val dataDirectory = Environment.getDataDirectory()
+            val statFs = StatFs(dataDirectory.absolutePath)
 
             val totalBytes = statFs.blockCountLong * statFs.blockSizeLong
             val usedBytes = (totalBytes - statFs.availableBytes).coerceAtLeast(0L)
@@ -98,15 +102,39 @@ object SystemStatsProvider {
         }
     }
 
-    private fun readNetworkTraffic(): Pair<Double, Double> {
+    private fun readNetworkRate(): Pair<Double, Double> {
         val rxBytes = TrafficStats.getTotalRxBytes()
         val txBytes = TrafficStats.getTotalTxBytes()
+        val nowElapsedMillis = SystemClock.elapsedRealtime()
 
-        val rxMb = if (rxBytes >= 0L) rxBytes / (1024.0 * 1024.0) else 0.0
-        val txMb = if (txBytes >= 0L) txBytes / (1024.0 * 1024.0) else 0.0
+        if (rxBytes < 0L || txBytes < 0L) {
+            previousNetwork = null
+            return 0.0 to 0.0
+        }
 
-        return rxMb to txMb
+        val previous = previousNetwork
+        previousNetwork = NetworkSnapshot(rxBytes, txBytes, nowElapsedMillis)
+
+        if (previous == null) return 0.0 to 0.0
+
+        val elapsedSeconds = (nowElapsedMillis - previous.elapsedMillis).toDouble() / 1000.0
+        if (elapsedSeconds <= 0.0) return 0.0 to 0.0
+
+        // Traffic counters normally only increase. A decrease means reboot/device reset.
+        val rxDelta = (rxBytes - previous.rxBytes).coerceAtLeast(0L)
+        val txDelta = (txBytes - previous.txBytes).coerceAtLeast(0L)
+
+        val rxMbPerSecond = rxDelta.toDouble() / (1024.0 * 1024.0) / elapsedSeconds
+        val txMbPerSecond = txDelta.toDouble() / (1024.0 * 1024.0) / elapsedSeconds
+
+        return rxMbPerSecond to txMbPerSecond
     }
+
+    private data class NetworkSnapshot(
+        val rxBytes: Long,
+        val txBytes: Long,
+        val elapsedMillis: Long
+    )
 
     private fun readCpuLoadEstimate(): Int {
         val current = ProcReader.readSystemCpuTicks() ?: return 0
