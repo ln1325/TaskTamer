@@ -79,7 +79,7 @@ fun TaskManagerScreen(
             onRefresh { result -> handleRefreshResult(result, successStatus) }
         } catch (error: Exception) {
             loading = false
-            status = "刷新失败：${error.message ?: "未知错误"}"
+            status = "刷新失败���${error.message ?: "未知错误"}"
         }
     }
 
