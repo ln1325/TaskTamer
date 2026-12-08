@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -39,6 +38,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -82,6 +82,17 @@ fun TaskManagerScreen(
         loading = true
         status = "正在加载"
         refresh("已加载")
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(2_000)
+            if (!loading) {
+                loading = true
+                status = "正在采样 CPU"
+                refresh("CPU 已更新")
+            }
+        }
     }
 
     selectedProcess?.let { process ->
@@ -288,7 +299,12 @@ private fun RootAccessNotice() {
     }
 }
 
-private data class VisibleProcess(val entry: ProcessEntry, val depth: Int, val hasChildren: Boolean, val isExpanded: Boolean)
+private data class VisibleProcess(
+    val entry: ProcessEntry,
+    val depth: Int,
+    val hasChildren: Boolean,
+    val isExpanded: Boolean
+)
 
 private fun flattenProcessTree(processes: List<ProcessEntry>, expandedPids: Set<Int>): List<VisibleProcess> {
     if (processes.isEmpty()) return emptyList()
@@ -296,7 +312,9 @@ private fun flattenProcessTree(processes: List<ProcessEntry>, expandedPids: Set<
     val childrenByPid = processes.asSequence()
         .filter { it.parentPid != it.pid && entriesByPid.containsKey(it.parentPid) }
         .groupBy { it.parentPid }
-    val roots = processes.filter { it.parentPid <= 0 || it.parentPid == it.pid || !entriesByPid.containsKey(it.parentPid) }
+    val roots = processes.filter {
+        it.parentPid <= 0 || it.parentPid == it.pid || !entriesByPid.containsKey(it.parentPid)
+    }
 
     val structurallyVisited = mutableSetOf<Int>()
     val structuralStack = ArrayDeque<ProcessEntry>()
@@ -347,14 +365,21 @@ private fun flattenProcessTree(processes: List<ProcessEntry>, expandedPids: Set<
 @Composable
 private fun StatsHeader(stats: SystemStats) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        MetricCard("CPU", "${stats.cpuPercent}%", Modifier.weight(1f))
         MetricCard("内存", "${stats.usedRamMb}MB / ${stats.totalRamMb}MB", Modifier.weight(1f))
+        MetricCard("磁盘", "${stats.diskUsedMb}MB / ${stats.diskTotalMb}MB", Modifier.weight(1f))
     }
     Spacer(Modifier.height(8.dp))
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        MetricCard("磁盘", "${stats.diskUsedMb}MB / ${stats.diskTotalMb}MB", Modifier.weight(1f))
-        MetricCard("网络", "↓ ${"%.2f".format(stats.networkRxMb)}MB / ↑ ${"%.2f".format(stats.networkTxMb)}MB", Modifier.weight(1f))
-    }
+    CpuCurveChart(
+        history = stats.cpuHistory,
+        currentPercent = stats.cpuPercent,
+        modifier = Modifier.fillMaxWidth()
+    )
+    Spacer(Modifier.height(8.dp))
+    MetricCard(
+        "网络",
+        "↓ ${"%.2f".format(stats.networkRxMb)}MB / ↑ ${"%.2f".format(stats.networkTxMb)}MB",
+        Modifier.fillMaxWidth()
+    )
 }
 
 @Composable
@@ -384,7 +409,16 @@ private fun ProcessHeader() {
 }
 
 @Composable
-private fun ProcessRow(entry: ProcessEntry, depth: Int, hasChildren: Boolean, isExpanded: Boolean, isBusy: Boolean, onToggle: () -> Unit, onDetails: () -> Unit, onKill: () -> Unit) {
+private fun ProcessRow(
+    entry: ProcessEntry,
+    depth: Int,
+    hasChildren: Boolean,
+    isExpanded: Boolean,
+    isBusy: Boolean,
+    onToggle: () -> Unit,
+    onDetails: () -> Unit,
+    onKill: () -> Unit
+) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -393,12 +427,32 @@ private fun ProcessRow(entry: ProcessEntry, depth: Int, hasChildren: Boolean, is
         Column(Modifier.weight(1.5f).padding(start = (depth * 16).dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (hasChildren) {
-                    Text(if (isExpanded) "▼" else "▶", Modifier.width(22.dp).clickable(onClick = onToggle), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
-                } else Spacer(Modifier.width(22.dp))
-                Text(entry.appName, Modifier.clickable(onClick = onDetails), fontWeight = FontWeight.Bold)
+                    Text(
+                        if (isExpanded) "▼" else "▶",
+                        Modifier.width(22.dp).clickable(onClick = onToggle),
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                } else {
+                    Spacer(Modifier.width(22.dp))
+                }
+                Text(
+                    entry.appName,
+                    Modifier.clickable(onClick = onDetails),
+                    fontWeight = FontWeight.Bold
+                )
             }
-            Text(entry.processName, Modifier.padding(start = 22.dp).clickable(onClick = onDetails), style = MaterialTheme.typography.bodySmall)
-            Text("查看线程详情", Modifier.padding(start = 22.dp).clickable(onClick = onDetails), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
+            Text(
+                entry.processName,
+                Modifier.padding(start = 22.dp).clickable(onClick = onDetails),
+                style = MaterialTheme.typography.bodySmall
+            )
+            Text(
+                "查看线程详情",
+                Modifier.padding(start = 22.dp).clickable(onClick = onDetails),
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.labelSmall
+            )
         }
         Text(entry.pid.toString(), Modifier.weight(0.7f))
         Text("${entry.cpuPercent}%", Modifier.weight(0.7f))
