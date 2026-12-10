@@ -11,7 +11,7 @@ data class ProcStat(
     val systemTicks: Long,
     val startTimeTicks: Long
 ) {
-    val cpuTicks: Long get() = safeAdd(userTicks, systemTicks)
+    val cpuTicks: Long get() = safeAddCpuTicks(userTicks, systemTicks)
 }
 
 data class CpuTicks(val total: Long, val idle: Long)
@@ -44,8 +44,11 @@ object ProcReader {
     fun readThreads(pid: Int): ThreadReadResult {
         require(pid > 0) { "无效的 PID" }
         val taskDirectory = File("/proc/$pid/task")
-        val taskDirectories = taskDirectory.listFiles()
-            ?: throw IOException("无法读取线程目录，可能进程已退出或权限受限")
+        val taskDirectories = try {
+            taskDirectory.listFiles()
+        } catch (error: Exception) {
+            throw IOException("无法读取线程目录，可能进程已退出或权限受限", error)
+        } ?: throw IOException("无法读取线程目录，可能进程已退出或权限受限")
 
         var failedCount = 0
         var invalidCount = 0
@@ -89,17 +92,11 @@ object ProcReader {
 
         val state = fields[0].firstOrNull() ?: return null
         val parentPid = fields[1].toIntOrNull() ?: return null
-        val userTicks = fields[11].toLongOrNull() ?: return null
-        val systemTicks = fields[12].toLongOrNull() ?: return null
+        val userTicks = fields[11].toLongOrNull()?.coerceAtLeast(0L) ?: return null
+        val systemTicks = fields[12].toLongOrNull()?.coerceAtLeast(0L) ?: return null
         val startTimeTicks = fields[19].toLongOrNull()?.takeIf { it > 0L } ?: return null
 
-        return ProcStat(
-            state = state,
-            parentPid = parentPid,
-            userTicks = userTicks,
-            systemTicks = systemTicks,
-            startTimeTicks = startTimeTicks
-        )
+        return ProcStat(state, parentPid, userTicks, systemTicks, startTimeTicks)
     }
 
     fun readRssKb(pid: Int): Long {
@@ -121,35 +118,27 @@ object ProcReader {
             } ?: return null
 
             val tokens = line.trim().split(Regex("\\s+")).drop(1)
-            if (tokens.size < 4) return null
+            if (tokens.size < 5) return null
 
-            // Preserve field positions: user, nice, system, idle, iowait,
-            // irq, softirq, steal, guest, guest_nice.
             val fields = Array<Long?>(10) { null }
             tokens.forEachIndexed { index, token ->
-                if (index < fields.size) {
-                    fields[index] = token.toLongOrNull()?.coerceAtLeast(0L)
-                }
+                if (index < fields.size) fields[index] = token.toLongOrNull()?.coerceAtLeast(0L)
             }
 
             var total = 0L
-            for (index in 0 until 8) {
-                total = safeAdd(total, fields[index] ?: 0L)
-            }
-
-            val idle = safeAdd(fields[3] ?: 0L, fields[4] ?: 0L)
+            for (index in 0 until 8) total = safeAddCpuTicks(total, fields[index] ?: 0L)
+            val idle = safeAddCpuTicks(fields[3] ?: 0L, fields[4] ?: 0L)
             CpuTicks(total, idle)
         } catch (_: Exception) {
             null
         }
     }
 
-    internal fun safeAdd(left: Long, right: Long): Long =
-        if (left.coerceAtLeast(0L) > Long.MAX_VALUE - right.coerceAtLeast(0L)) {
-            Long.MAX_VALUE
-        } else {
-            left.coerceAtLeast(0L) + right.coerceAtLeast(0L)
-        }
+    internal fun safeAddCpuTicks(left: Long, right: Long): Long {
+        val safeLeft = left.coerceAtLeast(0L)
+        val safeRight = right.coerceAtLeast(0L)
+        return if (safeLeft > Long.MAX_VALUE - safeRight) Long.MAX_VALUE else safeLeft + safeRight
+    }
 }
 
 object ProcessCpuSampler {
@@ -162,20 +151,33 @@ object ProcessCpuSampler {
         systemTotalTicks: Long,
         processStartTimeTicks: Long
     ): Int {
+        if (processTicks < 0L || systemTotalTicks < 0L) {
+            previous.remove(pid)
+            return 0
+        }
+
         val current = ProcessCpuSample(processTicks, systemTotalTicks, processStartTimeTicks)
-        val previousSample = previous.put(pid, current) ?: return 0
+        val previousSample = previous[pid]
+        if (previousSample == null) {
+            previous[pid] = current
+            return 0
+        }
 
         if (previousSample.processStartTimeTicks != processStartTimeTicks ||
             processTicks < previousSample.processTicks ||
             systemTotalTicks < previousSample.systemTotalTicks
         ) {
+            previous.remove(pid)
+            previous[pid] = current
             return 0
         }
 
         val processDelta = safeDelta(processTicks, previousSample.processTicks)
         val systemDelta = safeDelta(systemTotalTicks, previousSample.systemTotalTicks)
+        previous[pid] = current
         if (processDelta <= 0L || systemDelta <= 0L) return 0
 
+        // System-wide average across all available CPUs.
         return (processDelta.toDouble() / systemDelta.toDouble() * 100.0)
             .roundToInt()
             .coerceIn(0, 100)
