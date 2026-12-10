@@ -53,11 +53,12 @@ object ProcReader {
         var failedCount = 0
         var invalidCount = 0
         val threads = taskDirectories.mapNotNull { threadDirectory ->
-            val tid = threadDirectory.name.toIntOrNull()
+            val tid = threadDirectory.name.toIntOrNull()?.takeIf { it > 0 }
             if (tid == null) {
                 invalidCount++
                 return@mapNotNull null
             }
+
             val stat = try {
                 parseStat(File(threadDirectory, "stat").readText())
             } catch (_: Exception) {
@@ -92,8 +93,8 @@ object ProcReader {
 
         val state = fields[0].firstOrNull() ?: return null
         val parentPid = fields[1].toIntOrNull() ?: return null
-        val userTicks = fields[11].toLongOrNull()?.coerceAtLeast(0L) ?: return null
-        val systemTicks = fields[12].toLongOrNull()?.coerceAtLeast(0L) ?: return null
+        val userTicks = fields[11].toLongOrNull()?.takeIf { it >= 0L } ?: return null
+        val systemTicks = fields[12].toLongOrNull()?.takeIf { it >= 0L } ?: return null
         val startTimeTicks = fields[19].toLongOrNull()?.takeIf { it > 0L } ?: return null
 
         return ProcStat(state, parentPid, userTicks, systemTicks, startTimeTicks)
@@ -118,15 +119,28 @@ object ProcReader {
             } ?: return null
 
             val tokens = line.trim().split(Regex("\\s+")).drop(1)
+
+            // user, nice, system, idle, iowait are the critical fields.
             if (tokens.size < 5) return null
 
             val fields = Array<Long?>(10) { null }
             tokens.forEachIndexed { index, token ->
-                if (index < fields.size) fields[index] = token.toLongOrNull()?.coerceAtLeast(0L)
+                if (index < fields.size) {
+                    fields[index] = token.toLongOrNull()?.takeIf { it >= 0L }
+                }
+            }
+
+            // Do not silently shift fields. Any invalid/missing critical field
+            // makes the aggregate unusable.
+            for (index in 0 until 5) {
+                if (fields[index] == null) return null
             }
 
             var total = 0L
-            for (index in 0 until 8) total = safeAddCpuTicks(total, fields[index] ?: 0L)
+            for (index in 0 until 8) {
+                total = safeAddCpuTicks(total, fields[index] ?: 0L)
+            }
+
             val idle = safeAddCpuTicks(fields[3] ?: 0L, fields[4] ?: 0L)
             CpuTicks(total, idle)
         } catch (_: Exception) {
@@ -137,7 +151,11 @@ object ProcReader {
     internal fun safeAddCpuTicks(left: Long, right: Long): Long {
         val safeLeft = left.coerceAtLeast(0L)
         val safeRight = right.coerceAtLeast(0L)
-        return if (safeLeft > Long.MAX_VALUE - safeRight) Long.MAX_VALUE else safeLeft + safeRight
+        return if (safeLeft > Long.MAX_VALUE - safeRight) {
+            Long.MAX_VALUE
+        } else {
+            safeLeft + safeRight
+        }
     }
 }
 
@@ -151,7 +169,7 @@ object ProcessCpuSampler {
         systemTotalTicks: Long,
         processStartTimeTicks: Long
     ): Int {
-        if (processTicks < 0L || systemTotalTicks < 0L) {
+        if (pid <= 0 || processTicks < 0L || systemTotalTicks < 0L) {
             previous.remove(pid)
             return 0
         }
@@ -167,7 +185,6 @@ object ProcessCpuSampler {
             processTicks < previousSample.processTicks ||
             systemTotalTicks < previousSample.systemTotalTicks
         ) {
-            previous.remove(pid)
             previous[pid] = current
             return 0
         }
@@ -177,7 +194,6 @@ object ProcessCpuSampler {
         previous[pid] = current
         if (processDelta <= 0L || systemDelta <= 0L) return 0
 
-        // System-wide average across all available CPUs.
         return (processDelta.toDouble() / systemDelta.toDouble() * 100.0)
             .roundToInt()
             .coerceIn(0, 100)
