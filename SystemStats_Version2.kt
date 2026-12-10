@@ -105,12 +105,8 @@ object SystemStatsProvider {
             val total = totalKb ?: return 0L to 0L
             if (total <= 0L) return 0L to 0L
 
-            // MemAvailable is the kernel's best estimate. On older kernels, use
-            // the traditional free + buffers + cached approximation instead.
             val available = (availableKb ?: run {
-                if (freeKb == null && buffersKb == null && cachedKb == null) {
-                    return 0L to 0L
-                }
+                if (freeKb == null && buffersKb == null && cachedKb == null) return 0L to 0L
                 safeAdd(safeAdd(freeKb ?: 0L, buffersKb ?: 0L), cachedKb ?: 0L)
             }).coerceIn(0L, total)
 
@@ -128,66 +124,62 @@ object SystemStatsProvider {
 
     private fun readDiskUsage(context: Context): DiskUsageDetails {
         val internal = readStatFs(Environment.getDataDirectory())
-        val dataDir = try {
-            context.dataDir
-        } catch (_: Exception) {
-            null
-        }
+        val dataDir = try { context.dataDir } catch (_: Exception) { null }
 
         val cacheDirectories = mutableListOf<File>()
         try { cacheDirectories += context.cacheDir } catch (_: Exception) { }
         try { cacheDirectories += context.codeCacheDir } catch (_: Exception) { }
         try { cacheDirectories += context.externalCacheDirs.orEmpty().filterNotNull() } catch (_: Exception) { }
         try { context.externalCacheDir?.let(cacheDirectories::add) } catch (_: Exception) { }
-        val uniqueCacheDirectories = cacheDirectories.distinctBy(::canonicalPath)
-        val excludedCachePaths = uniqueCacheDirectories.map(::canonicalPath).distinct()
 
-        // Scan dataDir once so databases, SharedPreferences, files, no-backup
-        // data, and other app-owned files are included without counting nested
-        // filesDir/noBackupFilesDir a second time. Cache folders are excluded
-        // here and reported separately below.
+        val uniqueCacheDirectories = cacheDirectories
+            .filter { it.exists() }
+            .distinctBy(::canonicalPath)
+        val excludedCachePaths = uniqueCacheDirectories.map(::canonicalPath).toSet()
+
         val appDataBytes = safeDirectorySize(dataDir, excludedCachePaths)
 
-        // MainActivity performs stats collection on its IO executor. Traverse all
-        // visible entries rather than silently truncating totals at an arbitrary
-        // file-count limit.
         var appCacheBytes = 0L
         uniqueCacheDirectories.forEach { directory ->
             appCacheBytes = safeAdd(appCacheBytes, safeDirectorySize(directory, emptySet()))
         }
 
         val externalFilesDirectories = try {
-            context.getExternalFilesDirs(null).filterNotNull()
+            context.getExternalFilesDirs(null).filterNotNull().distinctBy(::canonicalPath)
         } catch (_: Exception) {
             emptyList()
         }
-        externalFilesDirectories.forEach { directory ->
-            appDataBytesAddTo(externalFilesDirectories, directory)
-        }
-        val externalAppDataBytes = externalFilesDirectories.fold(0L) { total, directory ->
-            safeAdd(total, safeDirectorySize(directory, emptySet()))
-        }
-        val totalAppDataBytes = safeAdd(appDataBytes, externalAppDataBytes)
 
+        var externalAppDataBytes = 0L
         var externalTotal = 0L
         var externalAvailable = 0L
         var externalMounted = false
-        try {
-            val externalState = Environment.getExternalStorageState()
-            externalMounted = externalState == Environment.MEDIA_MOUNTED ||
-                externalState == Environment.MEDIA_MOUNTED_READ_ONLY
-            if (externalMounted) {
-                val externalDir = context.getExternalFilesDir(null)
-                if (externalDir != null) {
-                    val external = readStatFs(externalDir)
-                    externalTotal = external.first
-                    externalAvailable = external.third
+        val countedVolumes = HashSet<String>()
+
+        externalFilesDirectories.forEach { directory ->
+            externalAppDataBytes = safeAdd(
+                externalAppDataBytes,
+                safeDirectorySize(directory, emptySet())
+            )
+
+            val volumeKey = try {
+                val stat = StatFs(directory.absolutePath)
+                "${stat.blockSizeLong}:${stat.blockCountLong}:${stat.availableBlocksLong}"
+            } catch (_: Exception) {
+                canonicalPath(directory)
+            }
+
+            if (countedVolumes.add(volumeKey)) {
+                val external = readStatFs(directory)
+                if (external.first > 0L) {
+                    externalMounted = true
+                    externalTotal = safeAdd(externalTotal, external.first)
+                    externalAvailable = safeAdd(externalAvailable, external.third)
                 }
             }
-        } catch (_: Exception) {
-            externalMounted = false
         }
 
+        val totalAppDataBytes = safeAdd(appDataBytes, externalAppDataBytes)
         val percent = if (internal.first > 0L) {
             (internal.second.toDouble() / internal.first.toDouble() * 100.0)
                 .toInt().coerceIn(0, 100)
@@ -271,7 +263,9 @@ object SystemStatsProvider {
 
     private fun isExcluded(path: String, excludedPaths: Set<String>): Boolean =
         excludedPaths.any { excluded ->
-            path == excluded || path.startsWith(if (excluded.endsWith(File.separator)) excluded else "$excluded${File.separator}")
+            path == excluded || path.startsWith(
+                if (excluded.endsWith(File.separator)) excluded else "$excluded${File.separator}"
+            )
         }
 
     private fun safeAdd(left: Long, right: Long): Long {
@@ -309,8 +303,8 @@ object SystemStatsProvider {
 
         val rxDelta = rxBytes - previous.rxBytes
         val txDelta = txBytes - previous.txBytes
-        val rxMbPerSecond = rxDelta.toDouble() / (1024.0 * 1024.0) / elapsedSeconds
-        val txMbPerSecond = txDelta.toDouble() / (1024.0 * 1024.0) / elapsedSeconds
+        val rxMbPerSecond = rxDelta.toDouble() / MB.toDouble() / elapsedSeconds
+        val txMbPerSecond = txDelta.toDouble() / MB.toDouble() / elapsedSeconds
         return rxMbPerSecond to txMbPerSecond
     }
 
@@ -329,9 +323,7 @@ object SystemStatsProvider {
             return 0
         }
 
-        if (current.total < 0L || current.idle < 0L ||
-            current.total < previous.total || current.idle < previous.idle
-        ) {
+        if (current.total < previous.total || current.idle < previous.idle) {
             previousCpuTicks = current
             return 0
         }
