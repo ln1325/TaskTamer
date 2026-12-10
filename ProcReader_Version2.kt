@@ -120,17 +120,20 @@ object ProcReader {
 
             var total = 0L
             values.take(8).forEach { value ->
-                total = if (total > Long.MAX_VALUE - value) Long.MAX_VALUE else total + value
+                total = safeAdd(total, value)
             }
 
-            val idle = safeCpuAdd(values[3], values.getOrNull(4) ?: 0L)
+            // Linux /proc/stat fields:
+            // idle=iostat field 4 (index 3), iowait=field 5 (index 4).
+            // Idle time is defined consistently as idle + iowait.
+            val idle = safeAdd(values[3], values.getOrNull(4) ?: 0L)
             CpuTicks(total, idle)
         } catch (_: Exception) {
             null
         }
     }
 
-    private fun safeCpuAdd(left: Long, right: Long): Long =
+    private fun safeAdd(left: Long, right: Long): Long =
         if (left > Long.MAX_VALUE - right) Long.MAX_VALUE else left + right
 }
 
@@ -145,8 +148,15 @@ object ProcessCpuSampler {
         processStartTimeTicks: Long
     ): Int {
         val current = ProcessCpuSample(processTicks, systemTotalTicks, processStartTimeTicks)
-        val previousSample = previous.put(pid, current) ?: return 0
-        if (previousSample.processStartTimeTicks != processStartTimeTicks) return 0
+        val previousSample = previous.put(pid, current)
+            ?: return 0
+
+        if (previousSample.processStartTimeTicks != processStartTimeTicks ||
+            processTicks < previousSample.processTicks ||
+            systemTotalTicks < previousSample.systemTotalTicks
+        ) {
+            return 0
+        }
 
         val processDelta = processTicks - previousSample.processTicks
         val systemDelta = systemTotalTicks - previousSample.systemTotalTicks
