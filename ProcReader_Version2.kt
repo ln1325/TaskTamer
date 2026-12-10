@@ -2,6 +2,7 @@ package com.example.taskmanager
 
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import kotlin.math.roundToInt
 
 data class ProcStat(
@@ -119,8 +120,6 @@ object ProcReader {
             } ?: return null
 
             val tokens = line.trim().split(Regex("\\s+")).drop(1)
-
-            // user, nice, system, idle, iowait are the critical fields.
             if (tokens.size < 5) return null
 
             val fields = Array<Long?>(10) { null }
@@ -130,8 +129,6 @@ object ProcReader {
                 }
             }
 
-            // Do not silently shift fields. Any invalid/missing critical field
-            // makes the aggregate unusable.
             for (index in 0 until 5) {
                 if (fields[index] == null) return null
             }
