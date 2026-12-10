@@ -82,22 +82,39 @@ object SystemStatsProvider {
         val file = File("/proc/meminfo")
         if (!file.exists()) return 0L to 0L
 
-        var totalKb = 0L
-        var availableKb = 0L
+        var totalKb: Long? = null
+        var availableKb: Long? = null
+        var freeKb: Long? = null
+        var buffersKb: Long? = null
+        var cachedKb: Long? = null
 
         return try {
             file.useLines { lines ->
                 lines.forEach { line ->
+                    val value = line.valueAfterColon()?.toLongOrNull()?.coerceAtLeast(0L)
                     when {
-                        line.startsWith("MemTotal:") ->
-                            totalKb = line.valueAfterColon()?.toLongOrNull() ?: 0L
-                        line.startsWith("MemAvailable:") ->
-                            availableKb = line.valueAfterColon()?.toLongOrNull() ?: 0L
+                        line.startsWith("MemTotal:") -> totalKb = value
+                        line.startsWith("MemAvailable:") -> availableKb = value
+                        line.startsWith("MemFree:") -> freeKb = value
+                        line.startsWith("Buffers:") -> buffersKb = value
+                        line.startsWith("Cached:") -> cachedKb = value
                     }
                 }
             }
-            val usedKb = (totalKb - availableKb).coerceAtLeast(0L)
-            totalKb to usedKb
+
+            val total = totalKb ?: return 0L to 0L
+            if (total <= 0L) return 0L to 0L
+
+            // MemAvailable is the kernel's best estimate. On older kernels, use
+            // the traditional free + buffers + cached approximation instead.
+            val available = (availableKb ?: run {
+                if (freeKb == null && buffersKb == null && cachedKb == null) {
+                    return 0L to 0L
+                }
+                safeAdd(safeAdd(freeKb ?: 0L, buffersKb ?: 0L), cachedKb ?: 0L)
+            }).coerceIn(0L, total)
+
+            total to (total - available).coerceAtLeast(0L)
         } catch (_: Exception) {
             0L to 0L
         }
@@ -111,31 +128,46 @@ object SystemStatsProvider {
 
     private fun readDiskUsage(context: Context): DiskUsageDetails {
         val internal = readStatFs(Environment.getDataDirectory())
-
-        val cacheDirectories = buildList {
-            add(context.cacheDir)
-            add(context.codeCacheDir)
-            context.externalCacheDir?.let(::add)
-            context.externalCacheDirs?.forEach { if (it != null) add(it) }
-        }.distinctBy(File::absolutePath)
-
-        var appDataBytes = 0L
-        val excludedCacheDirectories = cacheDirectories.map { it.absolutePath }
-
-        appDataBytes = safeAdd(appDataBytes, safeDirectorySize(context.dataDir, excludedCacheDirectories))
-        appDataBytes = safeAdd(appDataBytes, safeDirectorySize(context.filesDir, excludedCacheDirectories))
-        appDataBytes = safeAdd(appDataBytes, safeDirectorySize(context.noBackupFilesDir, excludedCacheDirectories))
-
-        context.getExternalFilesDirs(null).forEach { directory ->
-            if (directory != null) {
-                appDataBytes = safeAdd(appDataBytes, safeDirectorySize(directory, emptyList()))
-            }
+        val dataDir = try {
+            context.dataDir
+        } catch (_: Exception) {
+            null
         }
 
+        val cacheDirectories = mutableListOf<File>()
+        try { cacheDirectories += context.cacheDir } catch (_: Exception) { }
+        try { cacheDirectories += context.codeCacheDir } catch (_: Exception) { }
+        try { cacheDirectories += context.externalCacheDirs.orEmpty().filterNotNull() } catch (_: Exception) { }
+        try { context.externalCacheDir?.let(cacheDirectories::add) } catch (_: Exception) { }
+        val uniqueCacheDirectories = cacheDirectories.distinctBy(::canonicalPath)
+        val excludedCachePaths = uniqueCacheDirectories.map(::canonicalPath).distinct()
+
+        // Scan dataDir once so databases, SharedPreferences, files, no-backup
+        // data, and other app-owned files are included without counting nested
+        // filesDir/noBackupFilesDir a second time. Cache folders are excluded
+        // here and reported separately below.
+        val appDataBytes = safeDirectorySize(dataDir, excludedCachePaths)
+
+        // MainActivity performs stats collection on its IO executor. Traverse all
+        // visible entries rather than silently truncating totals at an arbitrary
+        // file-count limit.
         var appCacheBytes = 0L
-        cacheDirectories.forEach { directory ->
-            appCacheBytes = safeAdd(appCacheBytes, safeDirectorySize(directory, emptyList()))
+        uniqueCacheDirectories.forEach { directory ->
+            appCacheBytes = safeAdd(appCacheBytes, safeDirectorySize(directory, emptySet()))
         }
+
+        val externalFilesDirectories = try {
+            context.getExternalFilesDirs(null).filterNotNull()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        externalFilesDirectories.forEach { directory ->
+            appDataBytesAddTo(externalFilesDirectories, directory)
+        }
+        val externalAppDataBytes = externalFilesDirectories.fold(0L) { total, directory ->
+            safeAdd(total, safeDirectorySize(directory, emptySet()))
+        }
+        val totalAppDataBytes = safeAdd(appDataBytes, externalAppDataBytes)
 
         var externalTotal = 0L
         var externalAvailable = 0L
@@ -165,7 +197,7 @@ object SystemStatsProvider {
             totalMb = bytesToMb(internal.first),
             usedMb = bytesToMb(internal.second),
             availableMb = bytesToMb(internal.third),
-            appDataMb = bytesToMb(appDataBytes),
+            appDataMb = bytesToMb(totalAppDataBytes),
             appCacheMb = bytesToMb(appCacheBytes),
             externalTotalMb = bytesToMb(externalTotal),
             externalAvailableMb = bytesToMb(externalAvailable),
@@ -192,46 +224,55 @@ object SystemStatsProvider {
     private fun multiplySafely(left: Long, right: Long): Long =
         if (right <= 0L || left > Long.MAX_VALUE / right) Long.MAX_VALUE else left * right
 
-    private fun safeDirectorySize(directory: File?, excludedPaths: List<String>): Long {
-        if (directory == null || !directory.exists()) return 0L
+    private fun canonicalPath(file: File): String =
+        try { file.canonicalPath } catch (_: Exception) { file.absolutePath }
+
+    private fun safeDirectorySize(directory: File?, excludedPaths: Set<String>): Long {
+        if (directory == null) return 0L
+        val rootExists = try { directory.exists() } catch (_: Exception) { false }
+        if (!rootExists) return 0L
 
         var size = 0L
-        val visited = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<File, Boolean>())
+        val visitedPaths = HashSet<String>()
         val stack = ArrayDeque<File>()
-        var entriesVisited = 0
         stack.addLast(directory)
 
-        while (stack.isNotEmpty() && entriesVisited < 50_000) {
+        while (stack.isNotEmpty()) {
             val current = stack.removeLast()
-            val currentPath = try { current.canonicalPath } catch (_: Exception) { current.absolutePath }
-            if (excludedPaths.any { excluded ->
-                    currentPath == excluded || currentPath.startsWith("$excluded/")
-                }) continue
-            if (!visited.add(current)) continue
-            entriesVisited++
+            val currentPath = canonicalPath(current)
+            if (isExcluded(currentPath, excludedPaths) || !visitedPaths.add(currentPath)) continue
 
             val listing = try { current.listFiles() } catch (_: Exception) { null }
             if (listing == null) {
-                if (current.isFile) {
+                val isFile = try { current.isFile } catch (_: Exception) { false }
+                if (isFile) {
                     val length = try { current.length().coerceAtLeast(0L) } catch (_: Exception) { 0L }
                     size = safeAdd(size, length)
                 }
             } else {
                 for (entry in listing) {
-                    val entryPath = try { entry.canonicalPath } catch (_: Exception) { entry.absolutePath }
-                    if (excludedPaths.any { excluded ->
-                            entryPath == excluded || entryPath.startsWith("$excluded/")
-                        }) continue
-                    if (entry.isDirectory) stack.addLast(entry)
-                    else if (entry.isFile) {
-                        val length = try { entry.length().coerceAtLeast(0L) } catch (_: Exception) { 0L }
-                        size = safeAdd(size, length)
+                    val entryPath = canonicalPath(entry)
+                    if (isExcluded(entryPath, excludedPaths)) continue
+                    val isDirectory = try { entry.isDirectory } catch (_: Exception) { false }
+                    if (isDirectory) {
+                        stack.addLast(entry)
+                    } else {
+                        val isFile = try { entry.isFile } catch (_: Exception) { false }
+                        if (isFile) {
+                            val length = try { entry.length().coerceAtLeast(0L) } catch (_: Exception) { 0L }
+                            size = safeAdd(size, length)
+                        }
                     }
                 }
             }
         }
         return size
     }
+
+    private fun isExcluded(path: String, excludedPaths: Set<String>): Boolean =
+        excludedPaths.any { excluded ->
+            path == excluded || path.startsWith(if (excluded.endsWith(File.separator)) excluded else "$excluded${File.separator}")
+        }
 
     private fun safeAdd(left: Long, right: Long): Long {
         val safeLeft = left.coerceAtLeast(0L)
