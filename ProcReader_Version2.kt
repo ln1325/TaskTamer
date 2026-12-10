@@ -39,7 +39,6 @@ object ProcReader {
         }
     }
 
-    /** Reads the thread records visible through /proc/<pid>/task. */
     @Throws(IOException::class)
     fun readThreads(pid: Int): ThreadReadResult {
         require(pid > 0) { "无效的 PID" }
@@ -53,7 +52,6 @@ object ProcReader {
             val stat = try {
                 parseStat(File(threadDirectory, "stat").readText())
             } catch (_: Exception) {
-                // A thread can exit while the directory is being enumerated.
                 null
             }
             if (stat == null) {
@@ -98,7 +96,6 @@ object ProcReader {
         )
     }
 
-    /** VmRSS 单位为 kB，统一以 KB 返回。 */
     fun readRssKb(pid: Int): Long {
         if (pid <= 0) return 0L
         return try {
@@ -116,15 +113,25 @@ object ProcReader {
             val line = File("/proc/stat").useLines { lines ->
                 lines.firstOrNull { it.startsWith("cpu ") }
             } ?: return null
-            val values = line.trim().split(Regex("\\s+")).drop(1).mapNotNull { it.toLongOrNull() }
+
+            val values = line.trim().split(Regex("\\s+")).drop(1)
+                .mapNotNull { it.toLongOrNull()?.coerceAtLeast(0L) }
             if (values.size < 4) return null
-            // Linux guest and guest_nice ticks are already included in user/nice.
-            val total = values.take(8).sum()
-            CpuTicks(total, values[3] + (values.getOrNull(4) ?: 0L))
+
+            var total = 0L
+            values.take(8).forEach { value ->
+                total = if (total > Long.MAX_VALUE - value) Long.MAX_VALUE else total + value
+            }
+
+            val idle = safeCpuAdd(values[3], values.getOrNull(4) ?: 0L)
+            CpuTicks(total, idle)
         } catch (_: Exception) {
             null
         }
     }
+
+    private fun safeCpuAdd(left: Long, right: Long): Long =
+        if (left > Long.MAX_VALUE - right) Long.MAX_VALUE else left + right
 }
 
 object ProcessCpuSampler {
@@ -140,9 +147,11 @@ object ProcessCpuSampler {
         val current = ProcessCpuSample(processTicks, systemTotalTicks, processStartTimeTicks)
         val previousSample = previous.put(pid, current) ?: return 0
         if (previousSample.processStartTimeTicks != processStartTimeTicks) return 0
+
         val processDelta = processTicks - previousSample.processTicks
         val systemDelta = systemTotalTicks - previousSample.systemTotalTicks
         if (processDelta <= 0L || systemDelta <= 0L) return 0
+
         return (processDelta.toDouble() / systemDelta.toDouble() * 100.0)
             .roundToInt()
             .coerceIn(0, 100)
