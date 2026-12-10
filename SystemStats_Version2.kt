@@ -111,12 +111,30 @@ object SystemStatsProvider {
 
     private fun readDiskUsage(context: Context): DiskUsageDetails {
         val internal = readStatFs(Environment.getDataDirectory())
-        val appDataBytes = safeDirectorySize(context.filesDir) + safeAdd(0L, 0L)
-            .let { safeAdd(it, safeDirectorySize(context.noBackupFilesDir)) }
-        val appCacheBytes = try {
-            safeDirectorySize(context.cacheDir) + safeDirectorySize(context.externalCacheDir)
-        } catch (_: Exception) {
-            safeDirectorySize(context.cacheDir)
+
+        val cacheDirectories = buildList {
+            add(context.cacheDir)
+            add(context.codeCacheDir)
+            context.externalCacheDir?.let(::add)
+            context.externalCacheDirs?.forEach { if (it != null) add(it) }
+        }.distinctBy(File::absolutePath)
+
+        var appDataBytes = 0L
+        val excludedCacheDirectories = cacheDirectories.map { it.absolutePath }
+
+        appDataBytes = safeAdd(appDataBytes, safeDirectorySize(context.dataDir, excludedCacheDirectories))
+        appDataBytes = safeAdd(appDataBytes, safeDirectorySize(context.filesDir, excludedCacheDirectories))
+        appDataBytes = safeAdd(appDataBytes, safeDirectorySize(context.noBackupFilesDir, excludedCacheDirectories))
+
+        context.getExternalFilesDirs(null).forEach { directory ->
+            if (directory != null) {
+                appDataBytes = safeAdd(appDataBytes, safeDirectorySize(directory, emptyList()))
+            }
+        }
+
+        var appCacheBytes = 0L
+        cacheDirectories.forEach { directory ->
+            appCacheBytes = safeAdd(appCacheBytes, safeDirectorySize(directory, emptyList()))
         }
 
         var externalTotal = 0L
@@ -172,10 +190,11 @@ object SystemStatsProvider {
     }
 
     private fun multiplySafely(left: Long, right: Long): Long =
-        if (left > Long.MAX_VALUE / right) Long.MAX_VALUE else left * right
+        if (right <= 0L || left > Long.MAX_VALUE / right) Long.MAX_VALUE else left * right
 
-    private fun safeDirectorySize(directory: File?): Long {
+    private fun safeDirectorySize(directory: File?, excludedPaths: List<String>): Long {
         if (directory == null || !directory.exists()) return 0L
+
         var size = 0L
         val visited = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<File, Boolean>())
         val stack = ArrayDeque<File>()
@@ -184,13 +203,14 @@ object SystemStatsProvider {
 
         while (stack.isNotEmpty() && entriesVisited < 50_000) {
             val current = stack.removeLast()
+            val currentPath = try { current.canonicalPath } catch (_: Exception) { current.absolutePath }
+            if (excludedPaths.any { excluded ->
+                    currentPath == excluded || currentPath.startsWith("$excluded/")
+                }) continue
             if (!visited.add(current)) continue
             entriesVisited++
-            val listing = try {
-                current.listFiles()
-            } catch (_: Exception) {
-                null
-            }
+
+            val listing = try { current.listFiles() } catch (_: Exception) { null }
             if (listing == null) {
                 if (current.isFile) {
                     val length = try { current.length().coerceAtLeast(0L) } catch (_: Exception) { 0L }
@@ -198,9 +218,12 @@ object SystemStatsProvider {
                 }
             } else {
                 for (entry in listing) {
-                    if (entry.isDirectory) {
-                        stack.addLast(entry)
-                    } else if (entry.isFile) {
+                    val entryPath = try { entry.canonicalPath } catch (_: Exception) { entry.absolutePath }
+                    if (excludedPaths.any { excluded ->
+                            entryPath == excluded || entryPath.startsWith("$excluded/")
+                        }) continue
+                    if (entry.isDirectory) stack.addLast(entry)
+                    else if (entry.isFile) {
                         val length = try { entry.length().coerceAtLeast(0L) } catch (_: Exception) { 0L }
                         size = safeAdd(size, length)
                     }
@@ -210,8 +233,11 @@ object SystemStatsProvider {
         return size
     }
 
-    private fun safeAdd(left: Long, right: Long): Long =
-        if (left > Long.MAX_VALUE - right) Long.MAX_VALUE else left + right
+    private fun safeAdd(left: Long, right: Long): Long {
+        val safeLeft = left.coerceAtLeast(0L)
+        val safeRight = right.coerceAtLeast(0L)
+        return if (safeLeft > Long.MAX_VALUE - safeRight) Long.MAX_VALUE else safeLeft + safeRight
+    }
 
     private fun bytesToMb(bytes: Long): Long =
         if (bytes <= 0L) 0L else bytes / MB
@@ -231,10 +257,17 @@ object SystemStatsProvider {
         if (previous == null) return 0.0 to 0.0
 
         val elapsedSeconds = (elapsedMillis - previous.elapsedMillis).toDouble() / 1000.0
-        if (elapsedSeconds <= 0.0) return 0.0 to 0.0
+        if (elapsedSeconds <= 0.0) {
+            previousNetwork = null
+            return 0.0 to 0.0
+        }
 
-        val rxDelta = (rxBytes - previous.rxBytes).coerceAtLeast(0L)
-        val txDelta = (txBytes - previous.txBytes).coerceAtLeast(0L)
+        if (rxBytes < previous.rxBytes || txBytes < previous.txBytes) {
+            return 0.0 to 0.0
+        }
+
+        val rxDelta = rxBytes - previous.rxBytes
+        val txDelta = txBytes - previous.txBytes
         val rxMbPerSecond = rxDelta.toDouble() / (1024.0 * 1024.0) / elapsedSeconds
         val txMbPerSecond = txDelta.toDouble() / (1024.0 * 1024.0) / elapsedSeconds
         return rxMbPerSecond to txMbPerSecond
@@ -249,13 +282,27 @@ object SystemStatsProvider {
     private fun readCpuLoadEstimate(): Int {
         val current = ProcReader.readSystemCpuTicks() ?: return 0
         val previous = previousCpuTicks
-        previousCpuTicks = current
-        if (previous == null) return 0
+
+        if (previous == null) {
+            previousCpuTicks = current
+            return 0
+        }
+
+        if (current.total < 0L || current.idle < 0L ||
+            current.total < previous.total || current.idle < previous.idle
+        ) {
+            previousCpuTicks = current
+            return 0
+        }
 
         val totalDelta = current.total - previous.total
         val idleDelta = current.idle - previous.idle
-        if (totalDelta <= 0L) return 0
+        if (totalDelta <= 0L) {
+            previousCpuTicks = current
+            return 0
+        }
 
+        previousCpuTicks = current
         val busyDelta = (totalDelta - idleDelta).coerceAtLeast(0L)
         return (busyDelta.toDouble() / totalDelta.toDouble() * 100.0)
             .toInt()
